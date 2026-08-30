@@ -1,20 +1,25 @@
-# Backend
-backend/vendor/
-backend/.env
-backend/logs/*.log
-backend/tmp/cache/*
-!backend/tmp/cache/.gitkeep
+# CakePHP 3
 
-# Frontend
-frontend/node_modules/
-frontend/dist/
-frontend/.env
+/vendor/*
+/config/app.php
 
-# Storage (private medical files - never commit real data)
-storage/private/*
-!storage/private/.gitkeep
+/tmp/cache/models/*
+!/tmp/cache/models/empty
+/tmp/cache/persistent/*
+!/tmp/cache/persistent/empty
+/tmp/cache/views/*
+!/tmp/cache/views/empty
+/tmp/sessions/*
+!/tmp/sessions/empty
+/tmp/tests/*
+!/tmp/tests/empty
 
-# OS / editor
-.DS_Store
-.idea/
-.vscode/
+/logs/*
+!/logs/empty
+
+# CakePHP 2
+
+/app/tmp/*
+/app/Config/core.php
+/app/Config/database.php
+/vendors/*
