@@ -1,0 +1,82 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: clinic_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: clinic_booking
+      POSTGRES_USER: clinic_user
+      POSTGRES_PASSWORD: please-change-this-password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/migrations:/docker-entrypoint-initdb.d/1-migrations
+      - ./database/seeds:/docker-entrypoint-initdb.d/2-seeds
+
+  redis:
+    image: redis:7-alpine
+    container_name: clinic_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  mailpit:
+    image: axllent/mailpit
+    container_name: clinic_mailpit
+    restart: unless-stopped
+    ports:
+      - "8025:8025" # Web UI xem email test
+      - "1025:1025" # SMTP local
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/backend.Dockerfile
+    container_name: clinic_backend
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+      - mailpit
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/var/www/html
+      - ./storage:/var/www/html/storage
+    ports:
+      - "8080:80"
+
+  queue_worker:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/backend.Dockerfile
+    container_name: clinic_queue_worker
+    restart: unless-stopped
+    command: ["sh", "-c", "echo 'Queue worker: chua cau hinh' && tail -f /dev/null"]
+    depends_on:
+      - postgres
+      - redis
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/var/www/html
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/frontend.Dockerfile
+    container_name: clinic_frontend
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8080/api
+
+volumes:
+  pgdata:

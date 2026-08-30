@@ -1,0 +1,20 @@
+# Backend
+backend/vendor/
+backend/.env
+backend/logs/*.log
+backend/tmp/cache/*
+!backend/tmp/cache/.gitkeep
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+
+# Storage (private medical files - never commit real data)
+storage/private/*
+!storage/private/.gitkeep
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
