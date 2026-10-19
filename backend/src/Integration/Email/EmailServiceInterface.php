@@ -9,7 +9,7 @@ namespace App\Integration\Email;
  */
 interface EmailServiceInterface
 {
-    public function sendVerificationEmail(string $toEmail, string $rawToken): bool;
+    public function sendVerificationEmail(string $toEmail, string $code): bool;
 
     public function sendAppointmentConfirmation(string $toEmail, array $appointment): bool;
 

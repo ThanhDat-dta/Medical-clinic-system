@@ -7,8 +7,7 @@ use App\Controller\AppController;
 
 /**
  * Tin tức & Kiến thức sức khỏe - đọc công khai (không cần đăng nhập).
- * Phần bác sĩ/admin tạo & quản lý bài viết sẽ làm ở lượt sau; hiện tại đây
- * chỉ là API đọc, dữ liệu bài viết đã có sẵn qua seed (schema_v4_articles.sql).
+ * Chỉ hiển thị bài viết có status = 'published' (đã được admin duyệt/đăng).
  */
 class ArticlesController extends AppController
 {
@@ -21,7 +20,7 @@ class ArticlesController extends AppController
         $search = $this->request->getQuery('search');
 
         $query = $this->fetchTable('Articles')->find()
-            ->where(['is_published' => true])
+            ->where(['status' => 'published'])
             ->contain(['Doctors.DoctorProfiles']);
 
         if ($category) {
@@ -35,14 +34,14 @@ class ArticlesController extends AppController
 
         $articles = $query->all()->toArray();
         $featured = $this->fetchTable('Articles')->find()
-            ->where(['is_published' => true, 'is_featured' => true])
+            ->where(['status' => 'published', 'is_featured' => true])
             ->contain(['Doctors.DoctorProfiles'])
             ->order(['published_at' => 'DESC'])
             ->first();
 
         $categories = $this->fetchTable('Articles')->find()
             ->select(['category'])
-            ->where(['is_published' => true])
+            ->where(['status' => 'published'])
             ->distinct(['category'])
             ->all()
             ->extract('category')
@@ -63,7 +62,7 @@ class ArticlesController extends AppController
             : ['slug' => $idOrSlug];
 
         $article = $table->find()
-            ->where(['is_published' => true])
+            ->where(['status' => 'published'])
             ->where($conditions)
             ->contain(['Doctors.DoctorProfiles'])
             ->firstOrFail();

@@ -13,7 +13,8 @@ import {
 import { vi } from "date-fns/locale";
 import { api } from "../../services/api";
 import PublicNavbar from "../../components/PublicNavbar";
-import type { Specialty, Doctor } from "../../types";
+import WaitlistPanel from "../../components/WaitlistPanel";
+import type { Specialty, Doctor, PatientProfile, PatientStats } from "../../types";
 
 /**
  * Trang đặt lịch khám - wizard 5 bước, dữ liệu thật từ database.
@@ -21,10 +22,8 @@ import type { Specialty, Doctor } from "../../types";
  * Lưu ý phạm vi: 1 số chi tiết trong bản thiết kế gốc (tên bệnh viện, số sao
  * đánh giá, nhãn triệu chứng riêng của bác sĩ, badge "Hôm nay có lịch") chưa
  * có cột dữ liệu tương ứng trong database nên tạm ẩn thay vì hiển thị giả.
- * Các trường "Địa chỉ / Nhóm máu / Tiền sử dị ứng" ở bước Thông tin hiện chỉ
- * hiển thị trên giao diện (chưa có endpoint lưu vào hồ sơ bệnh nhân) - phần
- * thực sự được gửi lên server là: bác sĩ, chuyên khoa, ngày giờ, và triệu
- * chứng/ghi chú (patient_note).
+ * Thông tin bệnh nhân được điền sẵn từ hồ sơ đã lưu, có thể chỉnh sửa tại
+ * bước Thông tin; các cập nhật được lưu lại cùng hồ sơ khi đặt lịch thành công.
  */
 
 const SPECIALTY_ICON: Record<string, { icon: any; bg: string; fg: string }> = {
@@ -45,6 +44,11 @@ const STEPS = [
 ] as const;
 
 const WEEKDAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+const APPOINTMENT_TYPES = [
+  { key: "quick_followup", label: "Khám nhanh", duration: 15 },
+  { key: "deep_consultation", label: "Khám kỹ, chuyên sâu", duration: 30 },
+] as const;
+type AppointmentType = (typeof APPOINTMENT_TYPES)[number]["key"];
 
 interface PatientInfoForm {
   full_name: string;
@@ -66,6 +70,7 @@ export default function BookAppointment() {
   const [specialtyId, setSpecialtyId] = useState<number | null>(null);
   const [specialtySearch, setSpecialtySearch] = useState("");
   const [doctorId, setDoctorId] = useState<number | null>(null);
+  const [appointmentType, setAppointmentType] = useState<AppointmentType>("quick_followup");
   const [doctorTab, setDoctorTab] = useState<"all" | "featured">("all");
   const [visibleMonth, setVisibleMonth] = useState(startOfToday());
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
@@ -75,7 +80,32 @@ export default function BookAppointment() {
     address: "", blood_type: "", allergies: "", symptom: "", note: "",
   });
   const [bookedAppointmentId, setBookedAppointmentId] = useState<number | null>(null);
+  const [slotHold, setSlotHold] = useState<{ id: number; expires_at: string } | null>(null);
+  const [bookingNeedsApproval, setBookingNeedsApproval] = useState(false);
+  const [bookingWarning, setBookingWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const { data: patientProfileData } = useQuery({
+    queryKey: ["patients", "me"],
+    queryFn: async () =>
+      (await api.get<{ patient: PatientProfile; stats: PatientStats }>("/patients/me")).data,
+  });
+  const patientProfile = patientProfileData?.patient;
+
+  useEffect(() => {
+    if (!patientProfile) return;
+
+    setForm((current) => ({
+      ...current,
+      full_name: current.full_name || patientProfile.full_name || "",
+      date_of_birth: current.date_of_birth || patientProfile.date_of_birth?.slice(0, 10) || "",
+      gender: current.gender || patientProfile.gender || "",
+      phone: current.phone || patientProfile.user?.phone || "",
+      address: current.address || patientProfile.address || "",
+      blood_type: current.blood_type || patientProfile.blood_type || "",
+      allergies: current.allergies || patientProfile.patient_allergies?.map((allergy) => allergy.allergen).join(", ") || "",
+    }));
+  }, [patientProfile]);
 
   // Nếu truy cập /patient/book?doctor=<id> thì tự động chọn chuyên khoa + bác sĩ tương ứng
   useEffect(() => {
@@ -111,10 +141,13 @@ export default function BookAppointment() {
   });
 
   const { data: slots, isFetching: slotsLoading } = useQuery({
-    queryKey: ["slots", doctorId, selectedDate ? format(selectedDate, "yyyy-MM-dd") : null],
+    queryKey: ["slots", doctorId, selectedDate ? format(selectedDate, "yyyy-MM-dd") : null, appointmentType],
     queryFn: async () =>
       (await api.get<{ slots: { start: string; end: string }[] }>(`/doctors/${doctorId}/available-slots`, {
-        params: { date: format(selectedDate as Date, "yyyy-MM-dd") },
+        params: {
+          date: format(selectedDate as Date, "yyyy-MM-dd"),
+          appointment_type: appointmentType,
+        },
       })).data.slots,
     enabled: !!doctorId && !!selectedDate,
   });
@@ -140,33 +173,67 @@ export default function BookAppointment() {
   const bookMutation = useMutation({
     mutationFn: async () => {
       const symptomAndNote = [form.symptom, form.note].filter(Boolean).join(" — ");
-      const { data } = await api.post("/appointments", {
+      const { data } = await api.post<{
+        appointment: { id: number; status: string };
+        notification_warning?: string | null;
+      }>("/appointments", {
         doctor_id: doctorId,
         specialty_id: specialtyId,
-        appointment_type: "regular",
+        appointment_type: appointmentType,
         scheduled_at: selectedSlot,
+        hold_id: slotHold?.id,
         patient_note: symptomAndNote,
         // Các trường dưới đây được backend lưu thật vào hồ sơ bệnh nhân
         // (bảng patients + patient_allergies), không chỉ hiển thị tạm trên UI.
         full_name: form.full_name,
         date_of_birth: form.date_of_birth,
         gender: form.gender,
+        phone: form.phone,
         address: form.address,
         blood_type: form.blood_type,
         allergies: form.allergies,
       });
-      return data.appointment;
+      return {
+        appointment: data.appointment,
+        notificationWarning: data.notification_warning,
+      };
     },
-    onSuccess: (appt) => {
-      setBookedAppointmentId(appt.id);
+    onSuccess: (result) => {
+      setSlotHold(null);
+      setBookedAppointmentId(result.appointment.id);
+      setBookingNeedsApproval(result.appointment.status === "pending");
+      setBookingWarning(result.notificationWarning ?? null);
     },
     onError: (err: any) => {
       setError(err?.response?.data?.error ?? "Đặt lịch thất bại, vui lòng thử lại.");
     },
   });
 
+  const holdMutation = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<{ hold: { id: number; expires_at: string } }>("/appointments/holds", {
+        doctor_id: doctorId,
+        appointment_type: appointmentType,
+        scheduled_at: selectedSlot,
+      });
+      return data.hold;
+    },
+    onSuccess: (hold) => {
+      setSlotHold(hold);
+      setError(null);
+      setStep(4);
+    },
+    onError: (err: any) => {
+      setError(err?.response?.data?.error ?? "Không thể giữ khung giờ, vui lòng chọn giờ khác.");
+    },
+  });
+
   function goNext() {
     setError(null);
+    if (step === 3) {
+      holdMutation.mutate();
+      return;
+    }
     setStep((s) => Math.min(s + 1, 5));
   }
   function goBack() {
@@ -283,6 +350,7 @@ export default function BookAppointment() {
                   );
                 })}
               </div>
+
             </div>
           )}
 
@@ -420,6 +488,29 @@ export default function BookAppointment() {
                     );
                   })}
                 </div>
+
+                <h3 className="font-semibold text-gray-900 mt-7">Loại hình khám</h3>
+                <p className="text-sm text-gray-500 mt-1">Thời lượng và khung giờ trống sẽ được tính theo lựa chọn này.</p>
+                <div className="mt-3 grid sm:grid-cols-2 gap-3">
+                  {APPOINTMENT_TYPES.map((type) => (
+                    <button
+                      key={type.key}
+                      type="button"
+                      onClick={() => {
+                        setAppointmentType(type.key);
+                        setSelectedSlot(null);
+                      }}
+                      className={`flex items-center justify-between text-left border rounded-xl p-3 ${
+                        appointmentType === type.key
+                          ? "border-primary bg-primary/5"
+                          : "border-gray-200 hover:border-primary/40"
+                      }`}
+                    >
+                      <span className="font-medium text-sm text-gray-900">{type.label}</span>
+                      <span className="text-xs text-gray-500">{type.duration} phút</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {selectedDate && (
@@ -445,8 +536,22 @@ export default function BookAppointment() {
                   </div>
                   {slots?.length === 0 && !slotsLoading && (
                     <p className="text-sm text-gray-400 mt-2">
-                      Không còn khung giờ trống trong ngày này. Vui lòng chọn ngày khác.
+                      Không còn khung giờ trống trong ngày này.
                     </p>
+                  )}
+                  {doctorId && (
+                    <WaitlistPanel
+                      doctorId={doctorId}
+                      date={format(selectedDate, "yyyy-MM-dd")}
+                      appointmentType={appointmentType}
+                      noSlots={!slotsLoading && slots?.length === 0}
+                      onAccepted={(appointment, notificationWarning) => {
+                        setBookedAppointmentId(appointment.id);
+                        setBookingNeedsApproval(appointment.status === "pending");
+                        setBookingWarning(notificationWarning ?? null);
+                        setStep(5);
+                      }}
+                    />
                   )}
                 </div>
               )}
@@ -459,6 +564,9 @@ export default function BookAppointment() {
               <h2 className="font-display text-2xl font-medium text-gray-900">Thông tin bệnh nhân</h2>
               <p className="text-sm text-gray-500 mt-1">Điền đầy đủ để bác sĩ chuẩn bị tốt nhất cho buổi khám</p>
 
+              <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Khung giờ đang được giữ tối đa 5 phút. Hoàn tất xác nhận trước khi hết thời gian giữ chỗ.
+              </p>
               <p className="flex items-center gap-1.5 text-xs text-primary bg-primary/5 rounded-lg px-3 py-2 mt-4">
                 <ShieldCheck className="w-3.5 h-3.5" /> Thông tin bảo mật theo tiêu chuẩn y tế. Không chia sẻ với bên thứ ba.
               </p>
@@ -521,8 +629,13 @@ export default function BookAppointment() {
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   >
                     <option value="">-- Chưa biết --</option>
-                    {["A", "B", "AB", "O"].map((b) => (
-                      <option key={b} value={b}>{b}</option>
+                    {["A", "B", "AB", "O"].includes(form.blood_type) && (
+                      <option key={`legacy-${form.blood_type}`} value={form.blood_type}>
+                        {form.blood_type} (định dạng cũ)
+                      </option>
+                    )}
+                    {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map((bloodType) => (
+                      <option key={bloodType} value={bloodType}>{bloodType}</option>
                     ))}
                   </select>
                 </div>
@@ -588,6 +701,7 @@ export default function BookAppointment() {
               <div className="mt-5 divide-y divide-gray-100 border border-gray-100 rounded-2xl overflow-hidden text-sm">
                 {[
                   ["Chuyên khoa", selectedSpecialty?.name],
+                  ["Loại khám", APPOINTMENT_TYPES.find((type) => type.key === appointmentType)?.label],
                   ["Bác sĩ", selectedDoctor?.doctor_profile?.display_name],
                   ["Phí khám", `${selectedDoctor?.doctor_profile?.consultation_fee?.toLocaleString("vi-VN")}đ`],
                   ["Bệnh nhân", form.full_name],
@@ -613,8 +727,12 @@ export default function BookAppointment() {
               <CheckCircle2 className="w-14 h-14 text-success mx-auto mb-4" />
               <h2 className="font-display text-2xl font-medium text-gray-900 mb-2">Đặt lịch thành công!</h2>
               <p className="text-gray-500 mb-6">
-                Mã lịch hẹn #{bookedAppointmentId} đang chờ xác nhận. Bạn sẽ nhận thông báo qua email/SMS.
+                Mã lịch hẹn #{bookedAppointmentId} {bookingNeedsApproval
+                  ? "đang chờ phòng khám xác nhận."
+                  : "đã được xác nhận."}
+                {" "}Phòng khám sẽ gửi email cập nhật nếu tính năng email được bật.
               </p>
+              {bookingWarning && <p role="status" className="mx-auto mb-5 max-w-xl text-sm text-amber-700">{bookingWarning}</p>}
               <button
                 onClick={() => navigate("/")}
                 className="bg-primary text-white px-5 py-2.5 rounded-lg text-sm font-medium"
@@ -638,10 +756,10 @@ export default function BookAppointment() {
               {step < 5 && (
                 <button
                   onClick={goNext}
-                  disabled={!canProceed}
+                  disabled={!canProceed || holdMutation.isPending}
                   className="flex-1 flex items-center justify-center gap-1 px-5 py-2.5 rounded-lg bg-primary text-white text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  Tiếp theo <ChevronRight className="w-4 h-4" />
+                  {holdMutation.isPending ? <><Loader2 className="w-4 h-4 animate-spin" /> Đang giữ chỗ</> : <>Tiếp theo <ChevronRight className="w-4 h-4" /></>}
                 </button>
               )}
               {step === 5 && (
@@ -662,7 +780,7 @@ export default function BookAppointment() {
         <div className="lg:sticky lg:top-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="bg-darkbg px-5 py-4">
             <p className="text-[10px] tracking-widest text-gray-400 uppercase">Lịch hẹn của bạn</p>
-            <p className="font-display text-lg font-medium text-white">Phòng Khám ABC</p>
+            <p className="font-display text-lg font-medium text-white">Phòng Khám Master</p>
           </div>
           <div className="p-5 space-y-4">
             {!selectedSpecialty && !selectedDoctor && !selectedSlot && (
@@ -679,6 +797,19 @@ export default function BookAppointment() {
                   <button onClick={() => setStep(1)} className="text-xs text-primary font-medium">Sửa</button>
                 </div>
                 <p className="text-sm font-medium text-gray-900">{selectedSpecialty.name}</p>
+              </div>
+            )}
+
+            {selectedSpecialty && (
+              <div className="pt-3 border-t border-gray-100">
+                <div className="flex items-center justify-between mb-1">
+                  <p className="text-[10px] tracking-widest text-gray-400 uppercase">Loại khám</p>
+                  <button onClick={() => setStep(1)} className="text-xs text-primary font-medium">Sửa</button>
+                </div>
+                <p className="text-sm font-medium text-gray-900">
+                  {APPOINTMENT_TYPES.find((type) => type.key === appointmentType)?.label} ·{" "}
+                  {APPOINTMENT_TYPES.find((type) => type.key === appointmentType)?.duration} phút
+                </p>
               </div>
             )}
 

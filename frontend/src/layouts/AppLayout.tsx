@@ -48,8 +48,8 @@ export default function AppLayout() {
         }`}
       >
         <div className="h-16 flex items-center gap-2 px-5 border-b border-gray-200 dark:border-gray-800">
-          <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-white font-bold">P</div>
-          <span className="font-semibold text-gray-900 dark:text-white">Phòng Khám ABC</span>
+          <img src="/clinic-logo.svg" alt="" className="h-8 w-8 rounded-lg" />
+          <span className="font-semibold text-gray-900 dark:text-white">Phòng Khám Master</span>
           <button className="ml-auto lg:hidden" onClick={() => setSidebarOpen(false)}>
             <X className="w-5 h-5" />
           </button>

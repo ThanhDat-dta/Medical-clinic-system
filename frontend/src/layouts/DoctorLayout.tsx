@@ -3,16 +3,19 @@ import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { vi } from "date-fns/locale";
 import {
-  LayoutGrid, CalendarDays, Clock, Users, Settings, HeartPulse, Bell, LogOut,
+  LayoutGrid, CalendarDays, Clock, Users, Settings, LogOut, Newspaper, CalendarRange,
 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import { api } from "../services/api";
+import NotificationBell from "../components/NotificationBell";
 
 const NAV = [
   { to: "/doctor", label: "Tổng quan", icon: LayoutGrid, end: true },
   { to: "/doctor/schedule", label: "Lịch làm việc", icon: CalendarDays },
   { to: "/doctor/today", label: "Lịch hẹn hôm nay", icon: Clock },
+  { to: "/doctor/upcoming", label: "Lịch hẹn sắp tới", icon: CalendarRange },
   { to: "/doctor/patients", label: "Hồ sơ bệnh nhân", icon: Users },
+  { to: "/doctor/articles", label: "Bài viết sức khỏe", icon: Newspaper },
   { to: "/doctor/settings", label: "Cài đặt", icon: Settings },
 ];
 
@@ -48,11 +51,9 @@ export default function DoctorLayout() {
     <div className="min-h-screen flex bg-gray-50">
       <aside className="w-72 shrink-0 bg-darkbg text-white flex flex-col">
         <div className="h-20 flex items-center gap-2.5 px-5 border-b border-white/10">
-          <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center shrink-0">
-            <HeartPulse className="w-5 h-5" />
-          </div>
+          <img src="/clinic-logo.svg" alt="" className="h-9 w-9 shrink-0 rounded-xl" />
           <div>
-            <p className="font-semibold text-sm">Phòng Khám ABC</p>
+            <p className="font-semibold text-sm">Phòng Khám Master</p>
             <p className="text-[11px] text-gray-400">Cổng thông tin bác sĩ</p>
           </div>
         </div>
@@ -101,9 +102,7 @@ export default function DoctorLayout() {
             <p className="text-xs text-gray-400">{format(new Date(), "EEEE, dd 'Tháng' M, yyyy", { locale: vi })}</p>
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <button className="w-9 h-9 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-50 relative">
-              <Bell className="w-4 h-4" />
-            </button>
+            <NotificationBell />
             <div className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center text-xs font-semibold">
               {initials || "BS"}
             </div>

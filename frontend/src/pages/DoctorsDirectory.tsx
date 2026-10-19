@@ -32,6 +32,14 @@ const WEEKDAY_LABEL = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 
 type SortKey = "rating" | "experience" | "fee_asc" | "fee_desc";
 
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("vi")
+    .replace(/đ/g, "d");
+}
+
 export default function DoctorsDirectory() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -64,12 +72,28 @@ export default function DoctorsDirectory() {
     let list = doctors ?? [];
 
     if (search.trim()) {
-      const q = search.toLowerCase();
+      const terms = normalizeSearchText(search).split(/\s+/).filter(Boolean);
       list = list.filter(
-        (d) =>
-          d.doctor_profile?.display_name?.toLowerCase().includes(q) ||
-          d.specialty?.name?.toLowerCase().includes(q) ||
-          d.doctor_profile?.specialty_tags?.toLowerCase().includes(q)
+        (d) => {
+          const searchableText = normalizeSearchText([
+            d.doctor_profile?.display_name,
+            d.specialty?.name,
+            d.specialty?.slug,
+            d.doctor_profile?.specialty_tags,
+            d.doctor_profile?.hospital_name,
+            ...(d.doctor_qualifications ?? []).flatMap((qualification) => [
+              qualification.qualification_type,
+              qualification.title,
+              qualification.institution,
+            ]),
+            ...(d.doctor_experiences ?? []).flatMap((experience) => [
+              experience.organization,
+              experience.position,
+            ]),
+          ].filter(Boolean).join(" "));
+
+          return terms.some((term) => searchableText.includes(term));
+        }
       );
     }
 
@@ -131,9 +155,20 @@ export default function DoctorsDirectory() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm bác sĩ, chuyên khoa, bệnh lý..."
+              aria-label="Tìm bác sĩ theo tên, chuyên khoa hoặc chuyên môn"
+              placeholder="Tìm bác sĩ, chuyên khoa, chuyên môn..."
               className="flex-1 text-sm text-gray-700 placeholder:text-gray-400 outline-none bg-transparent py-2"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label="Xóa nội dung tìm kiếm"
+                className="p-2 text-gray-400 hover:text-gray-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
           <div className="mt-8 flex items-center justify-center gap-8 flex-wrap">

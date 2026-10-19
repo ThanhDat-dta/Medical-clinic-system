@@ -15,38 +15,42 @@ use Cake\Mailer\Mailer;
  */
 class SmtpEmailProvider implements EmailServiceInterface
 {
-    public function sendVerificationEmail(string $toEmail, string $rawToken): bool
+    public function sendVerificationEmail(string $toEmail, string $code): bool
     {
-        $link = Configure::read("App.fullBaseUrl") . "/verify-email?token=" . urlencode($rawToken);
-        return $this->send($toEmail, "Xác thực tài khoản của bạn", "verify_email", ["link" => $link]);
+        return $this->send($toEmail, "Mã xác thực tài khoản của bạn", "verify_email", ["code" => $code]);
     }
 
     public function sendAppointmentConfirmation(string $toEmail, array $appointment): bool
     {
-        return $this->send($toEmail, "Xác nhận lịch khám", "appointment_confirmation", $appointment);
+        return $this->send($toEmail, "Xác nhận lịch khám", "appointment_confirmation", ["appointment" => $appointment]);
     }
 
     public function sendAppointmentCancellation(string $toEmail, array $appointment): bool
     {
-        return $this->send($toEmail, "Lịch khám đã bị hủy", "appointment_cancellation", $appointment);
+        return $this->send($toEmail, "Lịch khám đã bị hủy", "appointment_cancellation", ["appointment" => $appointment]);
     }
 
     public function sendAppointmentReminder(string $toEmail, array $appointment): bool
     {
-        return $this->send($toEmail, "Nhắc lịch khám sắp tới", "appointment_reminder", $appointment);
+        return $this->send($toEmail, "Nhắc lịch khám sắp tới", "appointment_reminder", ["appointment" => $appointment]);
     }
 
     public function sendResultReadyNotice(string $toEmail, array $appointment): bool
     {
-        return $this->send($toEmail, "Kết quả khám đã sẵn sàng", "result_ready", $appointment);
+        return $this->send($toEmail, "Kết quả khám đã sẵn sàng", "result_ready", ["appointment" => $appointment]);
     }
 
     private function send(string $toEmail, string $subject, string $template, array $viewVars): bool
     {
         try {
-            $mailer = new Mailer("default");
+            $mailer = new Mailer(Configure::read("Email.default", []));
+            $mailer->setFrom([
+                Configure::read("Mail.fromAddress", "no-reply@clinic.local") =>
+                    Configure::read("Mail.fromName", "Phong Kham Master"),
+            ]);
             $mailer->setTo($toEmail)
                 ->setSubject($subject)
+                ->setEmailFormat("html")
                 ->viewBuilder()->setTemplate($template)->setLayout("email_layout");
             $mailer->setViewVars($viewVars);
             $mailer->deliver();

@@ -31,7 +31,7 @@ UPDATE doctor_profiles dp SET
         WHEN (SELECT id FROM doctors ORDER BY id LIMIT 1 OFFSET 2) THEN 'BV Từ Dũ'
         WHEN (SELECT id FROM doctors ORDER BY id LIMIT 1 OFFSET 3) THEN 'BV Da Liễu TP.HCM'
         WHEN (SELECT id FROM doctors ORDER BY id LIMIT 1 OFFSET 4) THEN 'BV Tai Mũi Họng TP.HCM'
-        ELSE 'Phòng Khám ABC'
+        ELSE 'Phòng Khám Master'
     END,
     specialty_tags = CASE d.id
         WHEN (SELECT id FROM doctors ORDER BY id LIMIT 1 OFFSET 0) THEN 'Siêu âm tim,Tăng huyết áp'

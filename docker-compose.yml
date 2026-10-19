@@ -13,8 +13,9 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./database/migrations:/docker-entrypoint-initdb.d/1-migrations
-      - ./database/seeds:/docker-entrypoint-initdb.d/2-seeds
+      - ./database/setup.sql:/docker-entrypoint-initdb.d/0-setup.sql:ro
+      - ./database/migrations:/docker-entrypoint-initdb.d/migrations:ro
+      - ./database/seeds:/docker-entrypoint-initdb.d/seeds:ro
 
   redis:
     image: redis:7-alpine
@@ -49,16 +50,38 @@ services:
     ports:
       - "8080:80"
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: clinic_ollama
+    restart: unless-stopped
+    profiles: ["local-ai"]
+    volumes:
+      - ollama_data:/root/.ollama
+
   queue_worker:
     build:
       context: ./backend
       dockerfile: ../infrastructure/docker/backend.Dockerfile
     container_name: clinic_queue_worker
     restart: unless-stopped
-    command: ["sh", "-c", "echo 'Queue worker: chua cau hinh' && tail -f /dev/null"]
+    command: ["php", "/var/www/html/bin/cake.php", "queue_worker", "--queue=default", "--sleep=5", "--max-runs=0"]
     depends_on:
       - postgres
       - redis
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/var/www/html
+
+  queue_scheduler:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/backend.Dockerfile
+    container_name: clinic_queue_scheduler
+    restart: unless-stopped
+    command: ["sh", "-c", "while true; do php /var/www/html/bin/cake.php queue_appointment_reminders --hours=24; php /var/www/html/bin/cake.php dispatch_appointment_waitlist; sleep 60; done"]
+    depends_on:
+      - postgres
     env_file:
       - ./backend/.env
     volumes:
@@ -80,3 +103,4 @@ services:
 
 volumes:
   pgdata:
+  ollama_data:

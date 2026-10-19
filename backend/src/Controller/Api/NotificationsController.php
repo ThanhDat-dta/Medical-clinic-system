@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace App\Controller\Api;
 
 use App\Controller\AppController;
-use Cake\I18n\FrozenTime;
 
 class NotificationsController extends AppController
 {
@@ -28,5 +27,27 @@ class NotificationsController extends AppController
         );
 
         return $this->respond(['message' => 'Đã đánh dấu tất cả là đã đọc.']);
+    }
+
+    public function markRead($id)
+    {
+        $table = $this->fetchTable('Notifications');
+        $notification = $table->find()
+            ->where([
+                'id' => $id,
+                'user_id' => $this->currentUserId(),
+            ])
+            ->first();
+
+        if (!$notification) {
+            return $this->respondError('Không tìm thấy thông báo.', 404);
+        }
+
+        if (!$notification->is_read) {
+            $notification->is_read = true;
+            $table->saveOrFail($notification);
+        }
+
+        return $this->respond(['notification' => $notification, 'message' => 'Đã đánh dấu thông báo là đã đọc.']);
     }
 }

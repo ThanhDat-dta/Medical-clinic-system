@@ -5,6 +5,7 @@
  */
 use Cake\Cache\Engine\FileEngine;
 use Cake\Log\Engine\FileLog;
+use Cake\Mailer\Transport\SmtpTransport;
 
 return [
     'debug' => filter_var(env('APP_DEBUG', false), FILTER_VALIDATE_BOOLEAN),
@@ -23,7 +24,7 @@ return [
         'jsBaseUrl' => 'js/',
         'paths' => [
             'plugins' => [ROOT . DS . 'plugins' . DS],
-            'templates' => [APP . 'templates' . DS],
+            'templates' => [ROOT . DS . 'templates' . DS],
             'locales' => [APP . 'Locale' . DS],
         ],
     ],
@@ -70,6 +71,14 @@ return [
         'monthlyTokenLimitPerUser' => (int)env('AI_MONTHLY_TOKEN_LIMIT_PER_USER', 50000),
     ],
 
+    'AI' => [
+        'provider' => env('AI_PROVIDER', 'openai'),
+        'monthlyTokenLimitPerUser' => (int)env('AI_MONTHLY_TOKEN_LIMIT_PER_USER', 50000),
+        'requestTimeoutSeconds' => (int)env('AI_REQUEST_TIMEOUT_SECONDS', 120),
+        'ollamaBaseUrl' => env('OLLAMA_BASE_URL', 'http://ollama:11434'),
+        'ollamaModel' => env('OLLAMA_MODEL', 'qwen3:4b'),
+    ],
+
     'Sms' => [
         'provider' => env('SMS_PROVIDER', 'null'), // 'null' = log only, chưa cắm gateway thật
         'apiKey' => env('SMS_API_KEY', ''),
@@ -84,8 +93,29 @@ return [
         'smtp' => [
             'host' => env('SMTP_HOST', 'localhost'),
             'port' => (int)env('SMTP_PORT', 1025),
-            'username' => env('SMTP_USERNAME', ''),
-            'password' => env('SMTP_PASSWORD', ''),
+            'username' => env('SMTP_USERNAME') ?: null,
+            'password' => env('SMTP_PASSWORD') ?: null,
+        ],
+    ],
+
+    'EmailTransport' => [
+        'default' => [
+            'className' => SmtpTransport::class,
+            'host' => env('SMTP_HOST', 'localhost'),
+            'port' => (int)env('SMTP_PORT', 1025),
+            'username' => env('SMTP_USERNAME') ?: null,
+            'password' => env('SMTP_PASSWORD') ?: null,
+            'tls' => filter_var(env('SMTP_TLS', false), FILTER_VALIDATE_BOOLEAN),
+        ],
+    ],
+
+    'Email' => [
+        'default' => [
+            'transport' => 'default',
+            'from' => [
+                env('MAIL_FROM_ADDRESS', 'no-reply@clinic.local') =>
+                    env('MAIL_FROM_NAME', 'Phong Kham Master'),
+            ],
         ],
     ],
 

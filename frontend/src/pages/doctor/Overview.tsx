@@ -9,6 +9,7 @@ const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: "Chờ khám", cls: "bg-amber-100 text-amber-700" },
   confirmed: { label: "Chờ khám", cls: "bg-amber-100 text-amber-700" },
   checked_in: { label: "Đang khám", cls: "bg-blue-100 text-blue-700" },
+  late: { label: "Trễ hẹn", cls: "bg-orange-100 text-orange-700" },
   in_progress: { label: "Đang khám", cls: "bg-blue-100 text-blue-700" },
   completed: { label: "Đã khám", cls: "bg-success/10 text-success" },
   cancelled: { label: "Đã hủy", cls: "bg-gray-100 text-gray-500" },

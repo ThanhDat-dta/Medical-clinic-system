@@ -1,13 +1,22 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { FileText, Loader2, Upload } from "lucide-react";
 import { api } from "../../services/api";
-import type { Specialty } from "../../types";
+import type { DoctorQualification, Specialty } from "../../types";
 
 export default function DoctorSettings() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"profile" | "schedule" | "notifications" | "security">("profile");
+  const [tab, setTab] = useState<"profile" | "qualifications" | "schedule" | "notifications" | "security">("profile");
   const [msg, setMsg] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const qualificationFileRef = useRef<HTMLInputElement>(null);
+  const [qualificationFile, setQualificationFile] = useState<File | null>(null);
+  const [qualificationError, setQualificationError] = useState<string | null>(null);
+  const [qualificationForm, setQualificationForm] = useState({
+    qualification_type: "",
+    institution: "",
+    title: "",
+    year: String(new Date().getFullYear()),
+  });
 
   const { data: doctor, isLoading } = useQuery({
     queryKey: ["doctor", "profile"],
@@ -17,6 +26,12 @@ export default function DoctorSettings() {
   const { data: specialties } = useQuery({
     queryKey: ["specialties"],
     queryFn: async () => (await api.get<{ specialties: Specialty[] }>("/specialties")).data.specialties,
+  });
+
+  const { data: qualifications } = useQuery({
+    queryKey: ["doctor", "qualifications"],
+    queryFn: async () =>
+      (await api.get<{ qualifications: DoctorQualification[] }>("/doctor/qualifications")).data.qualifications,
   });
 
   const [form, setForm] = useState({
@@ -47,6 +62,50 @@ export default function DoctorSettings() {
     onError: (err: any) => setMsg({ type: "error", text: err?.response?.data?.error ?? "Lưu thất bại." }),
   });
 
+  const submitQualificationMutation = useMutation({
+    mutationFn: async () => {
+      if (!qualificationFile) throw new Error("Chọn tệp bằng cấp hoặc giấy phép hành nghề.");
+      const data = new FormData();
+      Object.entries(qualificationForm).forEach(([key, value]) => data.append(key, value));
+      data.append("certificate", qualificationFile);
+      return api.post("/doctor/qualifications", data, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+    },
+    onSuccess: async () => {
+      setQualificationError(null);
+      setQualificationFile(null);
+      setQualificationForm({
+        qualification_type: "",
+        institution: "",
+        title: "",
+        year: String(new Date().getFullYear()),
+      });
+      if (qualificationFileRef.current) qualificationFileRef.current.value = "";
+      await queryClient.invalidateQueries({ queryKey: ["doctor", "qualifications"] });
+    },
+    onError: (error: any) => setQualificationError(
+      error?.response?.data?.error ?? error?.message ?? "Không thể gửi hồ sơ xác minh."
+    ),
+  });
+
+  const uploadQualificationDocumentMutation = useMutation({
+    mutationFn: async ({ id, file }: { id: number; file: File }) => {
+      const data = new FormData();
+      data.append("certificate", file);
+      return api.post(`/doctor/qualifications/${id}/document`, data, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+    },
+    onSuccess: async () => {
+      setQualificationError(null);
+      await queryClient.invalidateQueries({ queryKey: ["doctor", "qualifications"] });
+    },
+    onError: (error: any) => setQualificationError(
+      error?.response?.data?.error ?? "Không thể tải tài liệu xác minh lên."
+    ),
+  });
+
   const initials = (doctor?.doctor_profile?.display_name ?? "BS").replace(/^BS\.?\s*/i, "").charAt(0).toUpperCase();
 
   return (
@@ -54,6 +113,7 @@ export default function DoctorSettings() {
       <div className="flex gap-2 mb-5">
         {[
           ["profile", "Hồ sơ bác sĩ"],
+          ["qualifications", "Bằng cấp"],
           ["schedule", "Cài đặt lịch"],
           ["notifications", "Thông báo"],
           ["security", "Bảo mật"],
@@ -129,6 +189,108 @@ export default function DoctorSettings() {
                 {saveMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
                 Lưu thay đổi
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "qualifications" && (
+        <div className="max-w-3xl space-y-5">
+          <div className="rounded-2xl border border-gray-100 bg-white p-5">
+            <h2 className="font-semibold text-gray-900">Gửi hồ sơ bằng cấp/giấy phép</h2>
+            <p className="mt-1 text-xs text-gray-500">Chấp nhận PDF, JPEG, PNG hoặc WebP; tối đa 10 MB.</p>
+            {qualificationError && (
+              <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-danger">{qualificationError}</p>
+            )}
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <Field label="Loại bằng cấp" value={qualificationForm.qualification_type} onChange={(value) => setQualificationForm((form) => ({ ...form, qualification_type: value }))} />
+              <Field label="Cơ sở đào tạo" value={qualificationForm.institution} onChange={(value) => setQualificationForm((form) => ({ ...form, institution: value }))} />
+              <Field label="Tên bằng cấp / giấy phép" value={qualificationForm.title} onChange={(value) => setQualificationForm((form) => ({ ...form, title: value }))} />
+              <Field label="Năm cấp" type="number" value={qualificationForm.year} onChange={(value) => setQualificationForm((form) => ({ ...form, year: value }))} />
+            </div>
+            <input
+              ref={qualificationFileRef}
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                if (file && file.size > 10 * 1024 * 1024) {
+                  setQualificationError("Tài liệu không được vượt quá 10 MB.");
+                  setQualificationFile(null);
+                  event.target.value = "";
+                  return;
+                }
+                if (file && !["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+                  setQualificationError("Chỉ chấp nhận tệp PDF, JPEG, PNG hoặc WebP.");
+                  setQualificationFile(null);
+                  event.target.value = "";
+                  return;
+                }
+                setQualificationError(null);
+                setQualificationFile(file);
+              }}
+            />
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => qualificationFileRef.current?.click()}
+                className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700"
+              >
+                <Upload className="h-4 w-4" />
+                {qualificationFile?.name ?? "Chọn tệp"}
+              </button>
+              <button
+                type="button"
+                onClick={() => submitQualificationMutation.mutate()}
+                disabled={submitQualificationMutation.isPending || !qualificationFile}
+                className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {submitQualificationMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                Gửi xác minh
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-gray-100 bg-white p-5">
+            <h2 className="mb-3 font-semibold text-gray-900">Hồ sơ đã gửi</h2>
+            <div className="divide-y divide-gray-100">
+              {qualifications?.map((qualification) => (
+                <div key={qualification.id} className="flex flex-wrap items-center gap-3 py-3">
+                  <FileText className="h-5 w-5 text-primary" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-gray-800">{qualification.title}</p>
+                    <p className="text-xs text-gray-500">
+                      {qualification.qualification_type} · {qualification.institution} · {qualification.year}
+                    </p>
+                    <p className="mt-0.5 text-xs text-gray-400">
+                      {qualification.verified_status === "verified" ? "Đã xác minh" : qualification.verified_status === "rejected" ? "Bị từ chối" : "Đang chờ xác minh"}
+                    </p>
+                  </div>
+                  <label className="cursor-pointer text-xs font-medium text-primary">
+                    {qualification.has_certificate_file ? "Tải lại tài liệu" : "Tải tài liệu"}
+                    <input
+                      type="file"
+                      accept="application/pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      disabled={uploadQualificationDocumentMutation.isPending}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (!file) return;
+                        if (file.size > 10 * 1024 * 1024) {
+                          setQualificationError("Tài liệu không được vượt quá 10 MB.");
+                          return;
+                        }
+                        uploadQualificationDocumentMutation.mutate({ id: qualification.id, file });
+                      }}
+                    />
+                  </label>
+                </div>
+              ))}
+              {!qualifications?.length && (
+                <p className="py-6 text-center text-sm text-gray-400">Chưa có hồ sơ bằng cấp nào.</p>
+              )}
             </div>
           </div>
         </div>

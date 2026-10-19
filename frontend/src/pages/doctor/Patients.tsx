@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { format, parseISO, differenceInYears } from "date-fns";
 import { Search, Phone, Mail, AlertTriangle, User as UserIcon } from "lucide-react";
 import { api } from "../../services/api";
+import MedicalImagesPanel from "../../components/MedicalImagesPanel";
 import type { DoctorPatientSummary, Appointment } from "../../types";
 
 const GENDER_LABEL: Record<string, string> = { male: "Nam", female: "Nữ", other: "Khác" };
@@ -163,6 +164,11 @@ export default function DoctorPatients() {
                   </div>
                 </div>
               )}
+              <MedicalImagesPanel
+                patientId={detail.patient.id}
+                appointmentId={detail.visit_history[0]?.id}
+                canUpload={detail.visit_history.length > 0}
+              />
             </div>
           )}
 

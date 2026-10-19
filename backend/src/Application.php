@@ -39,7 +39,14 @@ class Application extends BaseApplication
     private function corsMiddleware(): \Closure
     {
         return function ($request, $handler) {
-            $origin = Configure::read('App.frontendUrl', 'http://localhost:5173');
+            $configuredOrigin = Configure::read('App.frontendUrl', 'http://localhost:5173');
+            $requestOrigin = $request->getHeaderLine('Origin');
+            $allowedOrigins = array_filter(array_unique([
+                $configuredOrigin,
+                'http://localhost:5173',
+                'http://127.0.0.1:5173',
+            ]));
+            $origin = in_array($requestOrigin, $allowedOrigins, true) ? $requestOrigin : $configuredOrigin;
 
             if (strtoupper($request->getMethod()) === 'OPTIONS') {
                 return (new \Cake\Http\Response())

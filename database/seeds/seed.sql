@@ -15,19 +15,19 @@ INSERT INTO specialties (name, slug, description) VALUES
 
 -- ---------------- ADMIN ----------------
 INSERT INTO users (email, phone, password_hash, role, email_verified_at, is_active)
-VALUES ('admin@clinic.local', '0900000001', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'admin', NOW(), TRUE);
+VALUES ('admin@clinic.local', '0900000001', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'admin', NOW(), TRUE);
 
 -- ---------------- RECEPTIONIST ----------------
 INSERT INTO users (email, phone, password_hash, role, email_verified_at, is_active)
-VALUES ('receptionist@clinic.local', '0900000002', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'receptionist', NOW(), TRUE);
+VALUES ('receptionist@clinic.local', '0900000002', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'receptionist', NOW(), TRUE);
 
 -- ---------------- DOCTORS (5) ----------------
 INSERT INTO users (email, phone, password_hash, role, email_verified_at, is_active) VALUES
-('bs.tranvanb@clinic.local', '0900000011', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'doctor', NOW(), TRUE),
-('bs.nguyenthic@clinic.local', '0900000012', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'doctor', NOW(), TRUE),
-('bs.lethid@clinic.local', '0900000013', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'doctor', NOW(), TRUE),
-('bs.phamvane@clinic.local', '0900000014', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'doctor', NOW(), TRUE),
-('bs.hoangvanf@clinic.local', '0900000015', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'doctor', NOW(), TRUE);
+('bs.tranvanb@clinic.local', '0900000011', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'doctor', NOW(), TRUE),
+('bs.nguyenthic@clinic.local', '0900000012', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'doctor', NOW(), TRUE),
+('bs.lethid@clinic.local', '0900000013', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'doctor', NOW(), TRUE),
+('bs.phamvane@clinic.local', '0900000014', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'doctor', NOW(), TRUE),
+('bs.hoangvanf@clinic.local', '0900000015', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'doctor', NOW(), TRUE);
 
 INSERT INTO doctors (user_id, license_number, primary_specialty_id, employment_status)
 SELECT u.id, 'GP-' || LPAD(u.id::text, 5, '0'), s.id, 'active'
@@ -72,7 +72,7 @@ JOIN users u ON u.id = d.user_id WHERE u.email = 'bs.hoangvanf@clinic.local';
 
 -- Lịch làm việc mẫu: mỗi bác sĩ làm sáng (7h30-11h30) và chiều (13h30-17h30) từ T2-T6
 INSERT INTO doctor_schedules (doctor_id, day_of_week, shift, start_time, end_time, slot_duration_minutes, max_capacity_percent)
-SELECT d.id, dow, shift_data.shift, shift_data.start_time, shift_data.end_time, 20, 90
+SELECT d.id, dow, shift_data.shift, shift_data.start_time::time, shift_data.end_time::time, 20, 90
 FROM doctors d
 CROSS JOIN generate_series(1,5) AS dow -- Mon-Fri
 CROSS JOIN (VALUES ('morning','07:30','11:30'), ('afternoon','13:30','17:30')) AS shift_data(shift, start_time, end_time);
@@ -95,9 +95,9 @@ FROM specialties s WHERE s.slug = 'da-lieu';
 
 -- ---------------- PATIENTS (20 - rút gọn còn 5 mẫu tiêu biểu, có thể nhân rộng) ----------------
 INSERT INTO users (email, phone, password_hash, role, email_verified_at, is_active) VALUES
-('patient1@example.com', '0911111111', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'patient', NOW(), TRUE),
-('patient2@example.com', '0911111112', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'patient', NOW(), TRUE),
-('patient3@example.com', '0911111113', '$2y$10$UF3Q1lJc8N0eXQxAo3fW6uKzYqU1FQnFhE9r0mYQfN8O3Zg1i4X6a', 'patient', NOW(), TRUE);
+('patient1@example.com', '0911111111', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'patient', NOW(), TRUE),
+('patient2@example.com', '0911111112', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'patient', NOW(), TRUE),
+('patient3@example.com', '0911111113', '$2y$10$uUUEdopd.zenI9MbU/OdiOZxrNTsnjf26CQ3Be4IKCFbifywFzJMO', 'patient', NOW(), TRUE);
 
 INSERT INTO patients (user_id, full_name, date_of_birth, gender)
 SELECT u.id, 'Nguyễn Văn A', '1990-05-12', 'male' FROM users u WHERE u.email = 'patient1@example.com';

@@ -58,26 +58,26 @@ VALUES
     'cham-soc-da-mua-hanh-kho-5-buoc',
     'Da khô, bong tróc là vấn đề phổ biến khi thời tiết chuyển mùa. Áp dụng 5 bước chăm sóc da đơn giản dưới đây để giữ làn da luôn khỏe mạnh.',
     'Thời tiết hanh khô khiến da mất nước nhanh chóng. 5 bước chăm sóc da cơ bản: (1) Làm sạch da nhẹ nhàng, tránh sữa rửa mặt có tính tẩy mạnh. (2) Dưỡng ẩm ngay sau khi rửa mặt, khi da còn hơi ẩm. (3) Sử dụng kem chống nắng hàng ngày kể cả khi ở trong nhà. (4) Uống đủ 2 lít nước mỗi ngày. (5) Hạn chế tắm nước quá nóng làm mất lớp dầu tự nhiên bảo vệ da. Nếu tình trạng khô da kéo dài kèm ngứa, đỏ, nên đến khám chuyên khoa da liễu.',
-    'Da liễu', 'admin', 'Đội ngũ Phòng Khám ABC', 4, 5210, NOW() - INTERVAL '9 days'
+    'Da liễu', 'admin', 'Đội ngũ Phòng Khám Master', 4, 5210, NOW() - INTERVAL '9 days'
 ),
 (
     'Thiền định 10 phút mỗi ngày: Lợi ích khoa học đã chứng minh',
     'thien-dinh-10-phut-moi-ngay',
     'Chỉ với 10 phút thiền định mỗi ngày, bạn có thể cải thiện đáng kể sức khỏe tinh thần và giảm căng thẳng. Khoa học nói gì về thói quen này?',
     'Nhiều nghiên cứu cho thấy thiền định thường xuyên giúp giảm hormone căng thẳng cortisol, cải thiện khả năng tập trung và chất lượng giấc ngủ. Người mới bắt đầu có thể thực hành đơn giản: ngồi thẳng lưng, nhắm mắt, tập trung vào hơi thở trong 5-10 phút mỗi sáng. Kiên trì thực hành trong 4-8 tuần sẽ thấy rõ hiệu quả trong việc kiểm soát cảm xúc và giảm lo âu.',
-    'Lối sống lành mạnh', 'admin', 'Đội ngũ Phòng Khám ABC', 3, 6890, NOW() - INTERVAL '11 days'
+    'Lối sống lành mạnh', 'admin', 'Đội ngũ Phòng Khám Master', 3, 6890, NOW() - INTERVAL '11 days'
 ),
 (
     'Vaccine cúm hàng năm — Ai cần tiêm và khi nào là đúng lúc?',
     'vaccine-cum-hang-nam-ai-can-tiem',
     'Virus cúm biến đổi mỗi năm, khiến vaccine cúm cũ không còn hiệu quả. Tìm hiểu lịch tiêm chủng, nhóm ưu tiên và những lưu ý quan trọng.',
     'Vaccine cúm cần tiêm nhắc lại hàng năm do virus cúm liên tục biến đổi. Các nhóm nên ưu tiên tiêm: trẻ em từ 6 tháng tuổi, người trên 65 tuổi, phụ nữ mang thai, người có bệnh nền mạn tính (tim mạch, hô hấp, đái tháo đường). Thời điểm tiêm tốt nhất là trước mùa cúm cao điểm khoảng 2-4 tuần. Vaccine cúm không gây bệnh cúm, phản ứng phụ thường gặp chỉ là sốt nhẹ, đau tại chỗ tiêm trong 1-2 ngày.',
-    'Phòng ngừa bệnh', 'admin', 'Đội ngũ Phòng Khám ABC', 5, 5430, NOW() - INTERVAL '18 days'
+    'Phòng ngừa bệnh', 'admin', 'Đội ngũ Phòng Khám Master', 5, 5430, NOW() - INTERVAL '18 days'
 ),
 (
     '5 bài tập đơn giản giúp giảm đau lưng tại nhà trong 15 phút',
     '5-bai-tap-giam-dau-lung-tai-nha',
     'Đau lưng dưới ảnh hưởng đến 80% người trưởng thành ít nhất một lần trong đời. Những bài tập kéo giãn và tăng cường cơ core đơn giản có thể giúp giảm đau hiệu quả.',
     'Đau lưng dưới thường do ngồi lâu, sai tư thế hoặc cơ core yếu. 5 bài tập đơn giản có thể thực hiện tại nhà: (1) Kéo giãn gối chạm ngực. (2) Tư thế con mèo - con bò. (3) Plank giữ 20-30 giây. (4) Kéo giãn cơ hình lê (piriformis stretch). (5) Cầu hông (bridge). Thực hiện đều đặn 15 phút mỗi ngày, kết hợp ngồi đúng tư thế và đứng dậy vận động sau mỗi 45-60 phút làm việc sẽ giúp cải thiện đáng kể tình trạng đau lưng.',
-    'Lối sống lành mạnh', 'admin', 'Đội ngũ Phòng Khám ABC', 4, 9640, NOW() - INTERVAL '23 days'
+    'Lối sống lành mạnh', 'admin', 'Đội ngũ Phòng Khám Master', 4, 9640, NOW() - INTERVAL '23 days'
 );

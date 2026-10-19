@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, FormEvent } from "react";
-import { MessageCircle, X, Send, Loader2 } from "lucide-react";
+import { MessageCircle, X, Send, Loader2, AlertTriangle } from "lucide-react";
 import { api } from "../services/api";
 import type { ChatMessage } from "../types";
 
@@ -36,8 +36,8 @@ export default function ChatWidget() {
           role: "assistant",
           content:
             language === "vi"
-              ? "Xin chào! Tôi là trợ lý AI của phòng khám. Tôi có thể giúp bạn tìm hiểu thông tin sức khỏe, hướng dẫn đặt lịch khám, hoặc gợi ý chuyên khoa phù hợp. Bạn cần hỗ trợ gì?"
-              : "Hi! I'm the clinic's AI assistant. I can help explain health information, guide you through booking, or suggest a relevant specialty. How can I help?",
+                ? "Xin chào! Tôi là trợ lý AI của phòng khám. Tôi có thể giúp bạn tìm hiểu thông tin sức khỏe, hướng dẫn đặt lịch khám, hoặc gợi ý chuyên khoa phù hợp. Tôi không thể chẩn đoán hay kê đơn. Bạn cần hỗ trợ gì?"
+                : "Hi! I'm the clinic's AI assistant. I can explain health information, guide you through booking, or suggest a relevant specialty. I cannot diagnose or prescribe. How can I help?",
         },
       ]);
     }
@@ -57,13 +57,18 @@ export default function ChatWidget() {
       const { data } = await api.post(`/chat/conversations/${convId}/messages`, { message: userMessage });
       setMessages((m) => [...m, { role: "assistant", content: data.reply }]);
     } catch (err: any) {
+      const status = err?.response?.status;
+      const serverMessage = err?.response?.data?.error;
+      const errorMessage =
+        status === 503
+            ? serverMessage ?? "Chatbot AI hiện chưa sẵn sàng. Vui lòng thử lại sau."
+            : serverMessage ?? "Xin lỗi, hiện tôi chưa thể phản hồi. Vui lòng thử lại sau hoặc liên hệ trực tiếp phòng khám.";
+
       setMessages((m) => [
         ...m,
         {
           role: "assistant",
-          content:
-            err?.response?.data?.error ??
-            "Xin lỗi, hiện tôi chưa thể phản hồi. Vui lòng thử lại sau hoặc liên hệ trực tiếp phòng khám.",
+          content: errorMessage,
         },
       ]);
     } finally {
@@ -104,6 +109,14 @@ export default function ChatWidget() {
           </button>
         </div>
       </div>
+      <div className="mx-4 mt-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex gap-2">
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>
+          {language === "vi"
+            ? "AI chỉ cung cấp thông tin tham khảo, không thay thế bác sĩ. Nếu đau ngực, khó thở, yếu liệt, bất tỉnh hoặc chảy máu nhiều, hãy gọi 115 ngay."
+            : "AI provides general information only and does not replace a doctor. For chest pain, breathing difficulty, weakness, unconsciousness, or heavy bleeding, call emergency services now."}
+        </span>
+      </div>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
         {messages.map((m, i) => (
@@ -132,12 +145,13 @@ export default function ChatWidget() {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          maxLength={1000}
           placeholder={language === "vi" ? "Nhập câu hỏi của bạn..." : "Type your question..."}
           className="flex-1 rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
         <button
           type="submit"
-          disabled={isSending}
+          disabled={isSending || !input.trim()}
           className="w-9 h-9 rounded-lg bg-primary text-white flex items-center justify-center disabled:opacity-60"
         >
           <Send className="w-4 h-4" />

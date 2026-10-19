@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace App\Controller\Api\Admin;
 
 use App\Controller\AppController;
+use App\Service\AuditLogger;
 use Cake\Event\EventInterface;
+use Cake\I18n\FrozenTime;
 
 /**
  * Admin CRUD cho bác sĩ. Tài khoản bác sĩ chỉ được tạo bởi admin (không tự đăng ký).
@@ -23,6 +25,8 @@ class DoctorsController extends AppController
             ->contain(["Users", "Specialties", "DoctorProfiles"])
             ->all()->toArray();
 
+        $this->attachStats($doctors);
+
         return $this->respond(["doctors" => $doctors]);
     }
 
@@ -32,22 +36,35 @@ class DoctorsController extends AppController
             "Users", "Specialties", "DoctorProfiles", "DoctorQualifications", "DoctorExperiences", "DoctorSchedules",
         ]);
 
-        return $this->respond(["doctor" => $doctor]);
+        $doctors = [$doctor];
+        $this->attachStats($doctors);
+
+        return $this->respond(["doctor" => $doctors[0]]);
     }
 
     public function add()
     {
         $data = $this->request->getData();
+        $data["email"] = trim((string)($data["email"] ?? "")) ?: null;
+        $data["phone"] = trim((string)($data["phone"] ?? "")) ?: null;
+        $temporaryPassword = (string)($data["temporary_password"] ?? "");
+        if (strlen($temporaryPassword) < 8) {
+            return $this->respondError("Mật khẩu tạm phải có ít nhất 8 ký tự.", 422);
+        }
+        if (empty($data["email"]) && empty($data["phone"])) {
+            return $this->respondError("Cần cung cấp email hoặc số điện thoại để bác sĩ đăng nhập.", 422);
+        }
+
         $usersTable = $this->fetchTable("Users");
         $doctorsTable = $this->fetchTable("Doctors");
 
-        return $usersTable->getConnection()->transactional(function () use ($data, $usersTable, $doctorsTable) {
+        $doctor = $usersTable->getConnection()->transactional(function () use ($data, $temporaryPassword, $usersTable, $doctorsTable) {
             $user = $usersTable->newEntity([
                 "email" => $data["email"] ?? null,
                 "phone" => $data["phone"] ?? null,
-                "password_hash" => password_hash($data["temporary_password"] ?? bin2hex(random_bytes(6)), PASSWORD_BCRYPT),
+                "password_hash" => password_hash($temporaryPassword, PASSWORD_BCRYPT),
                 "role" => "doctor",
-                "email_verified_at" => new \Cake\I18n\FrozenTime(), // admin tạo thì coi như đã xác thực
+                "email_verified_at" => new FrozenTime(), // admin tạo thì coi như đã xác thực
                 "is_active" => true,
             ]);
             $usersTable->saveOrFail($user);
@@ -68,10 +85,27 @@ class DoctorsController extends AppController
                 "consultation_fee" => $data["consultation_fee"] ?? 300000,
                 "hospital_name" => $data["hospital_name"] ?? null,
                 "specialty_tags" => $data["specialty_tags"] ?? null,
+                "default_room" => $data["default_room"] ?? null,
             ]));
 
-            return $this->respond(["doctor" => $doctor], 201);
+            (new AuditLogger())->log(
+                $this->currentUserId(),
+                'create_doctor',
+                'Doctor',
+                $doctor->id,
+                ['display_name' => $data['display_name']]
+            );
+
+            return $doctor;
         });
+
+        return $this->respond([
+            "doctor" => $doctor,
+            "credentials" => [
+                "login" => $data["email"] ?: $data["phone"],
+                "temporary_password" => $temporaryPassword,
+            ],
+        ], 201);
     }
 
     public function edit($id)
@@ -85,7 +119,7 @@ class DoctorsController extends AppController
 
         $profileFields = array_intersect_key($data, array_flip([
             "display_name", "biography", "years_of_experience", "consultation_fee",
-            "hospital_name", "specialty_tags",
+            "hospital_name", "specialty_tags", "default_room",
         ]));
 
         if (!empty($profileFields)) {
@@ -106,6 +140,52 @@ class DoctorsController extends AppController
         $doctor->employment_status = "inactive";
         $doctorsTable->saveOrFail($doctor);
 
+        (new AuditLogger())->log($this->currentUserId(), 'deactivate_doctor', 'Doctor', $doctor->id);
+
         return $this->respond(["message" => "Đã vô hiệu hóa bác sĩ."]);
+    }
+
+    /** Gắn thống kê thật: đánh giá, tổng bệnh nhân, lịch hẹn trong tuần */
+    private function attachStats(array &$doctors): void
+    {
+        if (empty($doctors)) {
+            return;
+        }
+
+        $ids = array_map(fn($d) => $d->id, $doctors);
+        $appointmentsTable = $this->fetchTable('Appointments');
+        $reviewsTable = $this->fetchTable('DoctorReviews');
+
+        $ratingStats = $reviewsTable->find()
+            ->select([
+                'doctor_id' => 'doctor_id',
+                'avg_rating' => $reviewsTable->find()->func()->avg('rating'),
+                'review_count' => $reviewsTable->find()->func()->count('*'),
+            ])
+            ->where(['doctor_id IN' => $ids])
+            ->group('doctor_id')
+            ->all()->indexBy('doctor_id')->toArray();
+
+        $patientStats = $appointmentsTable->find()
+            ->select(['doctor_id' => 'doctor_id', 'total' => $appointmentsTable->find()->func()->count('DISTINCT patient_id')])
+            ->where(['doctor_id IN' => $ids, 'status' => 'completed'])
+            ->group('doctor_id')
+            ->all()->indexBy('doctor_id')->toArray();
+
+        $weekStart = FrozenTime::now()->startOfWeek()->toDateTimeString();
+        $weekEnd = FrozenTime::now()->endOfWeek()->toDateTimeString();
+        $weekStats = $appointmentsTable->find()
+            ->select(['doctor_id' => 'doctor_id', 'total' => $appointmentsTable->find()->func()->count('*')])
+            ->where(['doctor_id IN' => $ids, 'scheduled_at >=' => $weekStart, 'scheduled_at <=' => $weekEnd])
+            ->group('doctor_id')
+            ->all()->indexBy('doctor_id')->toArray();
+
+        foreach ($doctors as $doctor) {
+            $r = $ratingStats[$doctor->id] ?? null;
+            $doctor->rating_average = $r ? round((float)$r->avg_rating, 1) : null;
+            $doctor->rating_count = $r ? (int)$r->review_count : 0;
+            $doctor->total_patients = isset($patientStats[$doctor->id]) ? (int)$patientStats[$doctor->id]->total : 0;
+            $doctor->appointments_this_week = isset($weekStats[$doctor->id]) ? (int)$weekStats[$doctor->id]->total : 0;
+        }
     }
 }

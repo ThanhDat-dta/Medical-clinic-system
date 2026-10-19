@@ -27,26 +27,38 @@ class OverviewController extends AppController
         $today = FrozenTime::now()->format('Y-m-d');
 
         $todayCount = $appointmentsTable->find()
-            ->where(['doctor_id' => $doctor->id, 'scheduled_at >=' => "{$today} 00:00:00", 'scheduled_at <=' => "{$today} 23:59:59"])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.scheduled_at >=' => "{$today} 00:00:00",
+                'Appointments.scheduled_at <=' => "{$today} 23:59:59",
+            ])
             ->count();
 
         $waitingCount = $appointmentsTable->find()
             ->where([
-                'doctor_id' => $doctor->id,
-                'scheduled_at >=' => "{$today} 00:00:00", 'scheduled_at <=' => "{$today} 23:59:59",
-                'status IN' => ['pending', 'confirmed', 'checked_in'],
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.scheduled_at >=' => "{$today} 00:00:00",
+                'Appointments.scheduled_at <=' => "{$today} 23:59:59",
+                'Appointments.status IN' => ['pending', 'confirmed', 'checked_in', 'late'],
             ])
             ->count();
 
         $monthStart = FrozenTime::now()->startOfMonth()->toDateTimeString();
         $patientsThisMonth = $appointmentsTable->find()
             ->select(['count' => $appointmentsTable->find()->func()->count('DISTINCT patient_id')])
-            ->where(['doctor_id' => $doctor->id, 'status' => 'completed', 'scheduled_at >=' => $monthStart])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.status' => 'completed',
+                'Appointments.scheduled_at >=' => $monthStart,
+            ])
             ->first();
 
         $patientsTotal = $appointmentsTable->find()
             ->select(['count' => $appointmentsTable->find()->func()->count('DISTINCT patient_id')])
-            ->where(['doctor_id' => $doctor->id, 'status' => 'completed'])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.status' => 'completed',
+            ])
             ->first();
 
         $reviewsTable = $this->fetchTable('DoctorReviews');
@@ -60,15 +72,22 @@ class OverviewController extends AppController
 
         $todayAppointments = $appointmentsTable->find()
             ->contain(['Patients'])
-            ->where(['doctor_id' => $doctor->id, 'scheduled_at >=' => "{$today} 00:00:00", 'scheduled_at <=' => "{$today} 23:59:59"])
-            ->order(['scheduled_at' => 'ASC'])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.scheduled_at >=' => "{$today} 00:00:00",
+                'Appointments.scheduled_at <=' => "{$today} 23:59:59",
+            ])
+            ->order(['Appointments.scheduled_at' => 'ASC'])
             ->all()
             ->toArray();
 
         $recentPatients = $appointmentsTable->find()
             ->contain(['Patients', 'MedicalRecords'])
-            ->where(['doctor_id' => $doctor->id, 'status' => 'completed'])
-            ->order(['scheduled_at' => 'DESC'])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.status' => 'completed',
+            ])
+            ->order(['Appointments.scheduled_at' => 'DESC'])
             ->limit(5)
             ->all()
             ->toArray();

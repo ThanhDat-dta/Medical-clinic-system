@@ -6,6 +6,7 @@ import { useAuth } from "../hooks/useAuth";
 import PublicNavbar from "../components/PublicNavbar";
 import PublicFooter from "../components/PublicFooter";
 import type { Article } from "../types";
+import { articleCoverImage, articleGalleryImages } from "../utils/articleImages";
 
 const CATEGORY_STYLE: Record<string, { icon: any; bg: string }> = {
   "Tim mạch": { icon: HeartPulse, bg: "bg-rose-500" },
@@ -59,8 +60,9 @@ export default function ArticleDetailPage() {
 
         {article && (
           <article>
-            <div className={`h-56 sm:h-72 rounded-2xl ${meta.bg} flex items-center justify-center mb-6`}>
-              <Icon className="w-16 h-16 text-white/40" />
+            <div className={`h-56 sm:h-72 rounded-2xl ${meta.bg} relative overflow-hidden mb-6`}>
+              <img src={articleCoverImage(article)} alt={article.title} className="absolute inset-0 w-full h-full object-cover" />
+              <Icon className="absolute bottom-4 right-4 w-10 h-10 text-white/90 drop-shadow" />
             </div>
 
             <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-primary/10 text-primary">
@@ -93,6 +95,23 @@ export default function ArticleDetailPage() {
             <div className="prose prose-gray max-w-none mt-6">
               <p className="text-base text-gray-700 leading-relaxed whitespace-pre-line">{article.content}</p>
             </div>
+
+            {articleGalleryImages(article).length > 0 && (
+              <section className="mt-8" aria-label="Ảnh minh họa bài viết">
+                <h2 className="font-display text-lg font-medium text-gray-900 mb-3">Hình ảnh liên quan</h2>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  {articleGalleryImages(article).map((image, index) => (
+                    <img
+                      key={`${image}-${index}`}
+                      src={image}
+                      alt={`${article.title} - hình minh họa ${index + 1}`}
+                      loading="lazy"
+                      className="w-full h-52 object-cover rounded-xl bg-gray-100"
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
 
             <div className="mt-10 bg-darkbg rounded-2xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
               <div>

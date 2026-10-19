@@ -32,12 +32,13 @@ class S3StorageProvider implements StorageServiceInterface
         ]);
     }
 
-    public function upload(string $localPath, string $destinationKey): string
+    public function upload(string $localPath, string $destinationKey, string $contentType): string
     {
         $this->client->putObject([
             "Bucket" => $this->bucket,
             "Key" => $destinationKey,
             "SourceFile" => $localPath,
+            "ContentType" => $contentType,
             "ServerSideEncryption" => "AES256",
             "ACL" => "private",
         ]);

@@ -4,9 +4,10 @@ declare(strict_types=1);
 namespace App\Controller\Api\Admin;
 
 use App\Controller\AppController;
-use Cake\I18n\FrozenTime;
 use Cake\Event\EventInterface;
+use Cake\I18n\FrozenTime;
 
+/** Tổng quan cho Admin: bệnh nhân hôm nay, lịch pending, cảnh báo no-show, biểu đồ... */
 class DashboardController extends AppController
 {
     public function beforeFilter(EventInterface $event)
@@ -33,6 +34,42 @@ class DashboardController extends AppController
                 ->count(),
             "total_doctors" => $this->fetchTable("Doctors")->find()->where(["employment_status" => "active"])->count(),
             "total_patients" => $this->fetchTable("Patients")->find()->count(),
+            "chart" => $this->appointmentsChartLast14Days(),
+            "recent_appointments" => $appointmentsTable->find()
+                ->contain(["Patients", "Doctors.DoctorProfiles", "Specialties"])
+                ->order(["Appointments.created_at" => "DESC"])
+                ->limit(5)
+                ->all()->toArray(),
         ]);
+    }
+
+    /** Số lịch hẹn từng ngày trong 14 ngày gần nhất - dữ liệu thật cho biểu đồ đường */
+    private function appointmentsChartLast14Days(): array
+    {
+        $appointmentsTable = $this->fetchTable("Appointments");
+        $start = FrozenTime::now()->subDays(13)->startOfDay();
+
+        $rows = $appointmentsTable->find()
+            ->select([
+                'day' => 'DATE(scheduled_at)',
+                'total' => $appointmentsTable->find()->func()->count('*'),
+            ])
+            ->where(['scheduled_at >=' => $start])
+            ->group('day')
+            ->order(['day' => 'ASC'])
+            ->all()
+            ->indexBy('day')
+            ->toArray();
+
+        $result = [];
+        for ($i = 13; $i >= 0; $i--) {
+            $day = FrozenTime::now()->subDays($i)->format('Y-m-d');
+            $result[] = [
+                'date' => $day,
+                'total' => isset($rows[$day]) ? (int)$rows[$day]->total : 0,
+            ];
+        }
+
+        return $result;
     }
 }

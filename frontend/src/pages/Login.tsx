@@ -1,6 +1,6 @@
 import { useState, FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Stethoscope, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 
 export default function LoginPage() {
@@ -9,15 +9,18 @@ export default function LoginPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [requiresVerification, setRequiresVerification] = useState(false);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setRequiresVerification(false);
     try {
       await login(identifier, password);
       navigate("/");
     } catch (err: any) {
       setError(err?.response?.data?.error ?? "Đăng nhập thất bại. Vui lòng thử lại.");
+      setRequiresVerification(Boolean(err?.response?.data?.requires_verification && identifier.includes("@")));
     }
   }
 
@@ -25,10 +28,8 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-darkbg px-4">
       <div className="w-full max-w-md">
         <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center text-white mb-3">
-            <Stethoscope className="w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Phòng Khám ABC</h1>
+          <img src="/clinic-logo.svg" alt="" className="mb-3 h-14 w-14 rounded-2xl" />
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Phòng Khám Master</h1>
           <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Đặt lịch khám bệnh trực tuyến</p>
         </div>
 
@@ -39,7 +40,19 @@ export default function LoginPage() {
           <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Đăng nhập</h2>
 
           {error && (
-            <div className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">{error}</div>
+            <div className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">
+              {error}
+              {requiresVerification && (
+                <div className="mt-2">
+                  <Link
+                    to={`/verify-email?email=${encodeURIComponent(identifier.trim())}`}
+                    className="font-medium underline"
+                  >
+                    Xác thực hoặc gửi lại mã qua email
+                  </Link>
+                </div>
+              )}
+            </div>
           )}
 
           <div>

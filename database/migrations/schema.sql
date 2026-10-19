@@ -29,7 +29,8 @@ CREATE TABLE email_verification_tokens (
     id          BIGSERIAL PRIMARY KEY,
     user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash  VARCHAR(255) NOT NULL,
-    expires_at  TIMESTAMP NOT NULL, -- created_at + 24h
+    expires_at  TIMESTAMP NOT NULL, -- created_at + 10 minutes
+    attempts    SMALLINT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     used_at     TIMESTAMP NULL,
     created_at  TIMESTAMP NOT NULL DEFAULT NOW()
 );
@@ -167,6 +168,8 @@ CREATE TABLE doctor_schedules (
     slot_duration_minutes SMALLINT NOT NULL DEFAULT 20,
     max_capacity_percent  SMALLINT NOT NULL DEFAULT 90, -- không cho đặt kín 100%
     is_active           BOOLEAN NOT NULL DEFAULT TRUE,
+    status              VARCHAR(20) NOT NULL DEFAULT 'approved'
+                        CHECK (status IN ('pending', 'approved', 'rejected')),
     UNIQUE (doctor_id, day_of_week, shift)
 );
 
@@ -180,23 +183,43 @@ CREATE TABLE appointments (
     specialty_id     BIGINT REFERENCES specialties(id),
     appointment_type VARCHAR(30) NOT NULL DEFAULT 'regular'
                      CHECK (appointment_type IN ('quick_followup','regular','first_visit','deep_consultation','emergency','internal')),
+    booking_source   VARCHAR(20) NOT NULL DEFAULT 'online'
+                     CHECK (booking_source IN ('online', 'walk_in')),
     scheduled_at     TIMESTAMP NOT NULL,
     duration_minutes SMALLINT NOT NULL DEFAULT 20,
     queue_number     SMALLINT,
     status           VARCHAR(20) NOT NULL DEFAULT 'pending'
-                     CHECK (status IN ('pending','confirmed','checked_in','in_progress','completed','cancelled','no_show')),
+                     CHECK (status IN ('pending','confirmed','checked_in','in_progress','completed','cancelled','no_show','late')),
     patient_note     TEXT,
     admin_note       TEXT,
     cancel_reason    TEXT,
     cancelled_by     VARCHAR(20) CHECK (cancelled_by IN ('patient','doctor','admin')),
     cancelled_at     TIMESTAMP,
+    cancellation_requested_at TIMESTAMP,
     checked_in_at    TIMESTAMP,
+    started_at       TIMESTAMP,
     completed_at     TIMESTAMP,
     created_at       TIMESTAMP NOT NULL DEFAULT NOW(),
     updated_at       TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_appointments_doctor_time ON appointments(doctor_id, scheduled_at);
 CREATE INDEX idx_appointments_patient ON appointments(patient_id);
+CREATE INDEX idx_appointments_doctor_queue ON appointments(doctor_id, scheduled_at, status);
+
+-- Slot đang được bệnh nhân online giữ trong tối đa 5 phút khi hoàn tất biểu mẫu.
+CREATE TABLE appointment_slot_holds (
+    id              BIGSERIAL PRIMARY KEY,
+    patient_id      BIGINT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+    doctor_id       BIGINT NOT NULL REFERENCES doctors(id) ON DELETE CASCADE,
+    appointment_type VARCHAR(30) NOT NULL
+                     CHECK (appointment_type IN ('quick_followup','regular','first_visit','deep_consultation','emergency','internal')),
+    scheduled_at    TIMESTAMP NOT NULL,
+    duration_minutes SMALLINT NOT NULL,
+    expires_at      TIMESTAMP NOT NULL,
+    created_at      TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_appointment_slot_holds_doctor_expiry
+    ON appointment_slot_holds(doctor_id, expires_at);
 
 -- Hàng chờ khi hết slot (timeout 5 phút)
 CREATE TABLE appointment_waitlist (

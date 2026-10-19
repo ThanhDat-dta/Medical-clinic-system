@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Menu, X, Phone, HeartPulse, ChevronDown, LogOut, User as UserIcon } from "lucide-react";
+import { Menu, X, Phone, ChevronDown, LogOut, User as UserIcon } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
+import NotificationBell from "./NotificationBell";
 
 const NAV_LINKS = [
   { label: "Trang chủ", to: "/" },
@@ -36,11 +37,9 @@ export default function PublicNavbar() {
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-gray-100">
       <div className="max-w-7xl mx-auto px-4 lg:px-8 h-16 flex items-center gap-6">
         <Link to="/" className="flex items-center gap-2 shrink-0">
-          <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white">
-            <HeartPulse className="w-5 h-5" />
-          </div>
+          <img src="/clinic-logo.svg" alt="" className="h-9 w-9 rounded-xl" />
           <div className="leading-tight">
-            <p className="font-semibold text-gray-900">Phòng Khám ABC</p>
+            <p className="font-semibold text-gray-900">Phòng Khám Master</p>
             <p className="text-[10px] tracking-widest text-gray-400 uppercase">Đặt lịch khám</p>
           </div>
         </Link>
@@ -63,6 +62,7 @@ export default function PublicNavbar() {
           <a href="tel:1900123456" className="flex items-center gap-1.5 text-sm text-gray-600">
             <Phone className="w-4 h-4 text-primary" /> 1900 123 456
           </a>
+          {user?.role === "patient" && <NotificationBell />}
           {user ? (
             <div className="relative">
               <button
@@ -107,9 +107,12 @@ export default function PublicNavbar() {
           </button>
         </div>
 
-        <button className="ml-auto md:hidden" onClick={() => setOpen(!open)}>
-          {open ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-        </button>
+        <div className="ml-auto flex items-center gap-3 md:hidden">
+          {user?.role === "patient" && <NotificationBell />}
+          <button onClick={() => setOpen(!open)} aria-label={open ? "Đóng menu" : "Mở menu"}>
+            {open ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+          </button>
+        </div>
       </div>
 
       {open && (

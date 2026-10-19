@@ -1,4 +1,4 @@
-import { HeartPulse, MapPin, Phone } from "lucide-react";
+import { MapPin, Phone } from "lucide-react";
 
 const COLUMNS = [
   {
@@ -21,10 +21,8 @@ export default function PublicFooter() {
       <div className="max-w-7xl mx-auto px-4 lg:px-8 py-14 grid grid-cols-2 md:grid-cols-5 gap-8">
         <div className="col-span-2">
           <div className="flex items-center gap-2 mb-3">
-            <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white">
-              <HeartPulse className="w-5 h-5" />
-            </div>
-            <span className="font-semibold text-white">Phòng Khám ABC</span>
+            <img src="/clinic-logo.svg" alt="" className="h-9 w-9 rounded-xl" />
+            <span className="font-semibold text-white">Phòng Khám Master</span>
           </div>
           <p className="text-sm text-gray-400 max-w-xs">
             Nền tảng đặt lịch khám bệnh trực tuyến, kết nối bệnh nhân với bác sĩ chuyên khoa uy tín, hỗ trợ tư vấn AI 24/7.
@@ -49,7 +47,7 @@ export default function PublicFooter() {
 
       <div className="border-t border-white/10">
         <div className="max-w-7xl mx-auto px-4 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
-          <p>© 2026 Phòng Khám ABC. Bảo lưu mọi quyền.</p>
+          <p>© 2026 Phòng Khám Master. Bảo lưu mọi quyền.</p>
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5" /> 123 Nguyễn Huệ, Quận 1, TP.HCM

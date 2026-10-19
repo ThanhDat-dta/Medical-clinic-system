@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { format, addDays } from "date-fns";
 import {
-  Search, ShieldCheck, Star, Clock, ArrowRight,
+  Search, ShieldCheck, Clock, ArrowRight,
   HeartPulse, Brain, Bone, Smile, Baby,
 } from "lucide-react";
 import { api } from "../../services/api";
@@ -11,6 +11,7 @@ import { useAuth } from "../../hooks/useAuth";
 import PublicNavbar from "../../components/PublicNavbar";
 import PublicFooter from "../../components/PublicFooter";
 import PatientAppointmentsSection from "../../components/PatientAppointmentsSection";
+import ClinicReviewsSection from "../../components/ClinicReviewsSection";
 import ChatWidget from "../../components/ChatWidget";
 import type { Specialty, Doctor } from "../../types";
 
@@ -28,12 +29,6 @@ const PROCESS_STEPS = [
   { n: "02", title: "Chọn bác sĩ & khung giờ", desc: "Xem hồ sơ, kinh nghiệm của bác sĩ và chọn khung giờ còn trống phù hợp với bạn." },
   { n: "03", title: "Điền thông tin khám", desc: "Mô tả triệu chứng để bác sĩ chuẩn bị trước, giúp buổi khám hiệu quả hơn." },
   { n: "04", title: "Xác nhận & nhắc lịch", desc: "Nhận xác nhận qua email/SMS và nhắc nhở tự động trước giờ hẹn." },
-];
-
-const TESTIMONIALS = [
-  { initials: "TH", color: "bg-blue-500", name: "Nguyễn Thu Hương", date: "Tháng 7, 2026", text: "Đặt lịch rất nhanh và tiện lợi. Bác sĩ tận tâm, giải thích rõ ràng từng bước điều trị. Tôi sẽ tiếp tục dùng dịch vụ này." },
-  { initials: "VP", color: "bg-rose-500", name: "Lê Văn Phúc", date: "Tháng 7, 2026", text: "Trước đây tôi thường phải chờ 2-3 tiếng ở bệnh viện. Giờ đặt lịch trực tuyến chỉ mất 5 phút và đúng giờ hẹn. Tuyệt vời!" },
-  { initials: "MC", color: "bg-sky-500", name: "Trần Minh Châu", date: "Tháng 6, 2026", text: "Giao diện dễ dùng, thông tin bác sĩ rõ ràng. Tôi đặt lịch cho ba mẹ cao tuổi rất dễ dàng dù họ không rành công nghệ." },
 ];
 
 export default function HomePage() {
@@ -263,34 +258,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section className="bg-darkbg py-20">
-        <div className="max-w-6xl mx-auto px-4 lg:px-8 text-center">
-          <p className="text-xs font-semibold tracking-widest text-blue-300 uppercase">Đánh giá</p>
-          <h2 className="font-display text-3xl sm:text-4xl font-medium text-white mt-2">Bệnh nhân nói gì về chúng tôi?</h2>
-
-          <div className="mt-12 grid sm:grid-cols-3 gap-6">
-            {TESTIMONIALS.map((t) => (
-              <div key={t.name} className="bg-darksurface rounded-2xl p-6 text-left border border-white/5">
-                <div className="flex gap-0.5 text-amber-400 mb-4">
-                  {Array.from({ length: 5 }).map((_, i) => (
-                    <Star key={i} className="w-4 h-4 fill-current" />
-                  ))}
-                </div>
-                <p className="text-sm text-gray-300 leading-relaxed">"{t.text}"</p>
-                <div className="mt-5 pt-4 border-t border-white/10 flex items-center gap-3">
-                  <div className={`w-9 h-9 rounded-full ${t.color} text-white text-xs font-semibold flex items-center justify-center`}>
-                    {t.initials}
-                  </div>
-                  <div className="text-left">
-                    <p className="text-sm font-medium text-white">{t.name}</p>
-                    <p className="text-xs text-gray-500">{t.date}</p>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      <ClinicReviewsSection canReview={user?.role === "patient"} />
 
       <section className="bg-gradient-to-r from-primary to-blue-500 py-16">
         <div className="max-w-4xl mx-auto px-4 lg:px-8 text-center">

@@ -26,7 +26,12 @@ class ScheduleController extends AppController
         return $this->respond(["schedules" => $schedules]);
     }
 
-    /** Thêm quy tắc ca làm việc định kỳ mới (có thể áp cho nhiều thứ cùng lúc) */
+    /**
+     * Thêm quy tắc ca làm việc định kỳ mới (có thể áp cho nhiều thứ cùng lúc).
+     * QUAN TRỌNG: ca mới đăng ký ở trạng thái "pending" - chưa có hiệu lực
+     * (không tính vào available-slots) cho tới khi admin duyệt ở mục
+     * "Xác nhận ca làm việc".
+     */
     public function add()
     {
         $doctor = $this->fetchTable("Doctors")->find()->where(["user_id" => $this->currentUserId()])->firstOrFail();
@@ -49,13 +54,18 @@ class ScheduleController extends AppController
                 'room' => $data['room'] ?? null,
                 'slot_duration_minutes' => $data['slot_duration_minutes'] ?? 20,
                 'is_active' => true,
+                'status' => 'pending',
+                'doctor_note' => $data['note'] ?? null,
             ]);
             if ($table->save($entity)) {
                 $created[] = $entity;
             }
         }
 
-        return $this->respond(['schedules' => $created], 201);
+        return $this->respond([
+            'schedules' => $created,
+            'message' => 'Đã gửi yêu cầu đăng ký ca làm việc, đang chờ admin xác nhận.',
+        ], 201);
     }
 
     public function delete($id)

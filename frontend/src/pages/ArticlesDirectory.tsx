@@ -10,6 +10,7 @@ import { useAuth } from "../hooks/useAuth";
 import PublicNavbar from "../components/PublicNavbar";
 import PublicFooter from "../components/PublicFooter";
 import type { Article } from "../types";
+import { articleCoverImage } from "../utils/articleImages";
 
 /**
  * Trang Tin tức & Kiến thức sức khỏe. Bài viết lấy thật từ bảng `articles`
@@ -69,7 +70,7 @@ export default function ArticlesDirectory() {
             Tin tức &amp; Kiến thức <span className="text-primary">sức khỏe</span>
           </h1>
           <p className="mt-2 text-sm text-gray-400 max-w-lg">
-            Thông tin y tế chính xác, được kiểm duyệt bởi đội ngũ bác sĩ chuyên khoa hàng đầu tại Phòng Khám ABC.
+            Thông tin y tế chính xác, được kiểm duyệt bởi đội ngũ bác sĩ chuyên khoa hàng đầu tại Phòng Khám Master.
           </p>
 
           <div className="mt-6 max-w-xl flex items-center gap-2 bg-white rounded-xl p-1.5 shadow-lg">
@@ -134,10 +135,11 @@ export default function ArticlesDirectory() {
             onClick={() => navigate(`/articles/${data.featured!.slug}`)}
             className="w-full text-left mt-5 rounded-2xl overflow-hidden relative bg-darkbg group"
           >
-            <div className={`h-56 sm:h-64 ${(CATEGORY_STYLE[data.featured.category] ?? DEFAULT_STYLE).bg} opacity-90 flex items-center justify-center`}>
+            <div className={`h-56 sm:h-64 ${(CATEGORY_STYLE[data.featured.category] ?? DEFAULT_STYLE).bg} relative overflow-hidden`}>
+              <img src={articleCoverImage(data.featured)} alt={data.featured.title} className="absolute inset-0 w-full h-full object-cover" />
               {(() => {
                 const FIcon = (CATEGORY_STYLE[data.featured.category] ?? DEFAULT_STYLE).icon;
-                return <FIcon className="w-16 h-16 text-white/40" />;
+                return <FIcon className="absolute right-5 top-5 w-10 h-10 text-white/80 drop-shadow" />;
               })()}
             </div>
             <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex flex-col justify-end p-6">
@@ -207,8 +209,10 @@ export default function ArticlesDirectory() {
                 onClick={() => navigate(`/articles/${a.slug}`)}
                 className="text-left bg-white rounded-2xl border border-gray-100 overflow-hidden hover:shadow-lg transition-shadow"
               >
-                <div className={`h-36 ${meta.bg} bg-opacity-90 flex items-center justify-center relative`}>
-                  <Icon className="w-10 h-10 text-white/50" />
+                <div className={`h-36 ${meta.bg} relative overflow-hidden`}>
+                  <img src={articleCoverImage(a)} alt={a.title} className="absolute inset-0 w-full h-full object-cover" />
+                  <div className="absolute inset-0 bg-black/10" />
+                  <Icon className="absolute right-3 bottom-3 w-8 h-8 text-white/90 drop-shadow" />
                   <span className="absolute top-2.5 left-2.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/90 text-gray-800">
                     {a.category}
                   </span>

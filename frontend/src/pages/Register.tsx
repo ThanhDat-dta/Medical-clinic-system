@@ -8,7 +8,7 @@ export default function RegisterPage() {
   const [form, setForm] = useState({ full_name: "", email: "", phone: "", password: "" });
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [showVerifyLink, setShowVerifyLink] = useState(false);
 
   function update(key: string, value: string) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -17,30 +17,17 @@ export default function RegisterPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setShowVerifyLink(false);
     setIsLoading(true);
     try {
       await api.post("/auth/register", form);
-      setSuccess(
-        "Đăng ký thành công! Vui lòng kiểm tra email hoặc tin nhắn SMS để xác thực tài khoản trước khi đăng nhập."
-      );
+      navigate(`/verify-email?email=${encodeURIComponent(form.email.trim())}`);
     } catch (err: any) {
       setError(err?.response?.data?.error ?? "Đăng ký thất bại. Vui lòng thử lại.");
+      setShowVerifyLink(Boolean(err?.response?.data?.can_resend_verification && form.email.trim()));
     } finally {
       setIsLoading(false);
     }
-  }
-
-  if (success) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-darkbg px-4">
-        <div className="max-w-md w-full bg-white dark:bg-darksurface rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 p-6 text-center">
-          <p className="text-success font-medium mb-4">{success}</p>
-          <Link to="/login" className="text-primary hover:underline text-sm font-medium">
-            Quay lại đăng nhập
-          </Link>
-        </div>
-      </div>
-    );
   }
 
   return (
@@ -57,7 +44,21 @@ export default function RegisterPage() {
           onSubmit={handleSubmit}
           className="bg-white dark:bg-darksurface rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 p-6 space-y-4"
         >
-          {error && <div className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">{error}</div>}
+          {error && (
+            <div className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">
+              {error}
+              {showVerifyLink && (
+                <div className="mt-2">
+                  <Link
+                    to={`/verify-email?email=${encodeURIComponent(form.email.trim())}`}
+                    className="font-medium underline"
+                  >
+                    Đến trang gửi lại mã xác thực
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Họ và tên</label>
@@ -70,13 +71,14 @@ export default function RegisterPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Email</label>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Email nhận mã xác thực</label>
             <input
               type="email"
+              required
               value={form.email}
               onChange={(e) => update("email", e.target.value)}
               className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              placeholder="Tùy chọn nếu đã nhập số điện thoại"
+              placeholder="ban@example.com"
             />
           </div>
 
@@ -86,7 +88,7 @@ export default function RegisterPage() {
               value={form.phone}
               onChange={(e) => update("phone", e.target.value)}
               className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-              placeholder="Tùy chọn nếu đã nhập email"
+              placeholder="Không bắt buộc"
             />
           </div>
 

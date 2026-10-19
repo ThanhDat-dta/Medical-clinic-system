@@ -4,8 +4,10 @@ declare(strict_types=1);
 namespace App\Controller\Api;
 
 use App\Controller\AppController;
-use App\Integration\Storage\S3StorageProvider;
+use App\Service\PrivateFileStorageService;
 use Cake\Core\Configure;
+use Cake\Event\EventInterface;
+use RuntimeException;
 
 /**
  * Upload hình ảnh y tế (vết thương từ bệnh nhân, kết quả xét nghiệm từ bác sĩ).
@@ -14,45 +16,210 @@ use Cake\Core\Configure;
  */
 class MedicalImagesController extends AppController
 {
-    public function add()
+    public function beforeFilter(EventInterface $event)
     {
-        $file = $this->request->getUploadedFiles()["file"] ?? null;
-        if (!$file || $file->getError() !== UPLOAD_ERR_OK) {
-            return $this->respondError("Vui lòng chọn file hợp lệ để tải lên.", 422);
+        parent::beforeFilter($event);
+        $this->requireRole(['patient', 'doctor', 'admin']);
+    }
+
+    public function index()
+    {
+        $role = $this->currentUserRole();
+        $patientId = filter_var($this->request->getQuery('patient_id'), FILTER_VALIDATE_INT);
+
+        if ($role === 'patient') {
+            $patient = $this->fetchTable('Patients')->find()
+                ->where(['user_id' => $this->currentUserId()])
+                ->firstOrFail();
+            $patientId = (int)$patient->id;
+        } elseif (!$patientId) {
+            return $this->respondError('Cần cung cấp mã bệnh nhân.', 422);
         }
 
-        $maxSizeMb = Configure::read("Storage.maxFileSizeMb", 30);
-        if ($file->getSize() > $maxSizeMb * 1024 * 1024) {
-            return $this->respondError("Dung lượng file vượt quá giới hạn {$maxSizeMb}MB.", 422);
+        $images = $this->fetchTable('MedicalImages')->find()
+            ->where(['patient_id' => $patientId])
+            ->order(['created_at' => 'DESC'])
+            ->limit(100)
+            ->all();
+
+        $visibleImages = [];
+        foreach ($images as $image) {
+            if ($this->canAccessImage($image)) {
+                $visibleImages[] = $this->publicImageData($image);
+            }
+        }
+
+        return $this->respond(['medical_images' => $visibleImages]);
+    }
+
+    public function add()
+    {
+        $role = $this->currentUserRole();
+        if (!in_array($role, ['patient', 'doctor'], true)) {
+            return $this->respondError('Vai trò hiện tại không được tải ảnh y tế.', 403);
+        }
+
+        $file = $this->request->getUploadedFile('file');
+        if (!$file || $file->getError() !== UPLOAD_ERR_OK) {
+            return $this->respondError('Vui lòng chọn tệp hợp lệ để tải lên.', 422);
         }
 
         $data = $this->request->getData();
-        $destinationKey = sprintf(
-            "medical-images/%s/%s-%s",
-            $data["patient_id"],
-            uniqid(),
-            $file->getClientFilename()
-        );
+        $patientId = filter_var($data['patient_id'] ?? null, FILTER_VALIDATE_INT);
+        $appointmentId = isset($data['appointment_id']) && $data['appointment_id'] !== ''
+            ? filter_var($data['appointment_id'], FILTER_VALIDATE_INT)
+            : null;
 
-        $tmpPath = sys_get_temp_dir() . "/" . uniqid();
-        $file->moveTo($tmpPath);
+        if ($role === 'patient') {
+            $patient = $this->fetchTable('Patients')->find()
+                ->where(['user_id' => $this->currentUserId()])
+                ->firstOrFail();
+            $patientId = (int)$patient->id;
+        }
+        if (!$patientId || ($appointmentId !== null && !$appointmentId)) {
+            return $this->respondError('Thông tin bệnh nhân hoặc lịch khám không hợp lệ.', 422);
+        }
 
-        $storage = new S3StorageProvider();
-        $storageKey = $storage->upload($tmpPath, $destinationKey);
+        if ($appointmentId !== null) {
+            $appointmentQuery = $this->fetchTable('Appointments')->find()
+                ->where([
+                    'id' => $appointmentId,
+                    'patient_id' => $patientId,
+                ]);
+            if ($role === 'doctor') {
+                $doctor = $this->fetchTable('Doctors')->find()
+                    ->where(['user_id' => $this->currentUserId()])
+                    ->firstOrFail();
+                $appointmentQuery->where(['doctor_id' => $doctor->id]);
+            }
+            if (!$appointmentQuery->first()) {
+                return $this->respondError('Lịch khám không thuộc bệnh nhân hoặc bác sĩ hiện tại.', 403);
+            }
+        } elseif ($role === 'doctor') {
+            return $this->respondError('Bác sĩ cần gắn tệp với lịch khám của bệnh nhân.', 422);
+        }
+
+        $imageType = (string)($data['image_type'] ?? 'other');
+        if (!in_array($imageType, ['wound_photo', 'lab_result', 'prescription_scan', 'other'], true)) {
+            return $this->respondError('Loại ảnh y tế không hợp lệ.', 422);
+        }
+
+        $visibility = (string)($data['visibility'] ?? 'treating_doctor_only');
+        $allowedVisibility = $role === 'patient'
+            ? ['treating_doctor_only', 'private']
+            : ['treating_doctor_only', 'clinic_doctors', 'private'];
+        if (!in_array($visibility, $allowedVisibility, true)) {
+            return $this->respondError('Phạm vi chia sẻ ảnh không hợp lệ.', 422);
+        }
+
+        $maxSizeMb = (int)Configure::read('Storage.maxFileSizeMb', 30);
+        try {
+            $uploaded = (new PrivateFileStorageService())->upload(
+                $file,
+                sprintf('medical-images/%d', $patientId),
+                $maxSizeMb * 1024 * 1024,
+                ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf']
+            );
+        } catch (RuntimeException $exception) {
+            return $this->respondError($exception->getMessage(), 422);
+        }
 
         $table = $this->fetchTable("MedicalImages");
         $entity = $table->newEntity([
-            "patient_id" => $data["patient_id"],
-            "appointment_id" => $data["appointment_id"] ?? null,
-            "uploaded_by" => $this->currentUserRole() === "doctor" ? "doctor" : "patient",
-            "uploader_id" => $this->currentUserId(),
-            "image_type" => $data["image_type"] ?? "other",
-            "storage_key" => $storageKey,
-            "file_size_kb" => (int)($file->getSize() / 1024),
-            "visibility" => $data["visibility"] ?? "treating_doctor_only",
+            'patient_id' => $patientId,
+            'appointment_id' => $appointmentId,
+            'uploaded_by' => $role,
+            'uploader_id' => $this->currentUserId(),
+            'image_type' => $imageType,
+            'storage_key' => $uploaded['storage_key'],
+            'file_size_kb' => (int)ceil($uploaded['size_bytes'] / 1024),
+            'visibility' => $visibility,
         ]);
-        $table->saveOrFail($entity);
+        try {
+            $table->saveOrFail($entity);
+        } catch (\Throwable $exception) {
+            try {
+                (new PrivateFileStorageService())->delete($uploaded['storage_key']);
+            } catch (\Throwable $cleanupException) {
+                \Cake\Log\Log::error('Unable to remove orphaned medical image: ' . $cleanupException->getMessage());
+            }
+            throw $exception;
+        }
 
-        return $this->respond(["medical_image" => $entity], 201);
+        return $this->respond(['medical_image' => $this->publicImageData($entity)], 201);
+    }
+
+    public function url($id)
+    {
+        $image = $this->fetchTable('MedicalImages')->get($id);
+        if (!$this->canAccessImage($image)) {
+            return $this->respondError('Bạn không có quyền xem tệp y tế này.', 403);
+        }
+
+        return $this->respond([
+            'url' => (new PrivateFileStorageService())->signedUrl((string)$image->storage_key),
+        ]);
+    }
+
+    private function canAccessImage($image): bool
+    {
+        $role = $this->currentUserRole();
+        if ($role === 'admin') {
+            return true;
+        }
+
+        if ($role === 'patient') {
+            $patientId = $this->fetchTable('Patients')->find()
+                ->where(['user_id' => $this->currentUserId()])
+                ->select(['id'])
+                ->first()?->id;
+            return $patientId && (int)$patientId === (int)$image->patient_id;
+        }
+
+        if ($role !== 'doctor') {
+            return false;
+        }
+
+        if ($image->visibility === 'private') {
+            return (int)$image->uploader_id === $this->currentUserId();
+        }
+
+        $doctor = $this->fetchTable('Doctors')->find()
+            ->where(['user_id' => $this->currentUserId()])
+            ->first();
+        if (!$doctor) {
+            return false;
+        }
+
+        if ($image->visibility === 'designated_doctors') {
+            return $this->fetchTable('MedicalImageShares')->exists([
+                'medical_image_id' => $image->id,
+                'doctor_id' => $doctor->id,
+            ]);
+        }
+
+        $appointmentQuery = $this->fetchTable('Appointments')->find()
+            ->where([
+                'doctor_id' => $doctor->id,
+                'patient_id' => $image->patient_id,
+            ]);
+        if ($image->appointment_id) {
+            $appointmentQuery->where(['id' => $image->appointment_id]);
+        }
+        return $appointmentQuery->count() > 0;
+    }
+
+    private function publicImageData($image): array
+    {
+        return [
+            'id' => (int)$image->id,
+            'patient_id' => (int)$image->patient_id,
+            'appointment_id' => $image->appointment_id ? (int)$image->appointment_id : null,
+            'uploaded_by' => (string)$image->uploaded_by,
+            'image_type' => (string)$image->image_type,
+            'file_size_kb' => (int)$image->file_size_kb,
+            'visibility' => (string)$image->visibility,
+            'created_at' => $image->created_at?->toIso8601String(),
+        ];
     }
 }

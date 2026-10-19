@@ -11,7 +11,7 @@ namespace App\Integration\Storage;
 interface StorageServiceInterface
 {
     /** Upload file, trả về storage_key (không phải public URL). */
-    public function upload(string $localPath, string $destinationKey): string;
+    public function upload(string $localPath, string $destinationKey, string $contentType): string;
 
     /** Sinh signed URL có thời hạn để client tải/xem file private. */
     public function getSignedUrl(string $storageKey, int $ttlMinutes = 15): string;

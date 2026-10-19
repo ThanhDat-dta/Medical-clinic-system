@@ -17,7 +17,7 @@ class DoctorsController extends AppController
         $specialtyId = $this->request->getQuery("specialty_id");
         $query = $this->fetchTable("Doctors")->find()
             ->where(["Doctors.employment_status" => "active"])
-            ->contain(["DoctorProfiles", "Specialties"]);
+            ->contain(["DoctorProfiles", "Specialties", "DoctorQualifications", "DoctorExperiences"]);
 
         if ($specialtyId) {
             $query->where(["primary_specialty_id" => $specialtyId]);
@@ -52,7 +52,23 @@ class DoctorsController extends AppController
             return $this->respondError("Vui lòng cung cấp ngày cần xem (date=YYYY-MM-DD).", 422);
         }
 
-        $slots = (new AppointmentService())->findAvailableSlots((int)$id, new FrozenTime($date));
+        try {
+            $appointmentType = (string)$this->request->getQuery("appointment_type", "regular");
+            $slots = (new AppointmentService())->findAvailableSlots(
+                (int)$id,
+                new FrozenTime($date),
+                $appointmentType
+            );
+        } catch (\RuntimeException $e) {
+            return $this->respondError(
+                $e->getMessage() === 'INVALID_APPOINTMENT_TYPE'
+                    ? 'Loại khám không hợp lệ.'
+                    : 'Không thể tải khung giờ trống.',
+                422
+            );
+        } catch (\InvalidArgumentException $e) {
+            return $this->respondError('Ngày cần xem không hợp lệ.', 422);
+        }
 
         return $this->respond(["slots" => $slots]);
     }

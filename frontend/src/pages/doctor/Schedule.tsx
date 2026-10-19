@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, X, Loader2 } from "lucide-react";
+import { Plus, X, Loader2, Clock } from "lucide-react";
 import { api } from "../../services/api";
 import type { DoctorScheduleRule } from "../../types";
 
@@ -20,6 +20,11 @@ const SHIFT_COLOR: Record<string, string> = {
   afternoon: "bg-violet-50 border-violet-200 text-violet-700",
   evening: "bg-amber-50 border-amber-200 text-amber-700",
 };
+const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  pending: { label: "Chờ duyệt", cls: "bg-amber-100 text-amber-700" },
+  approved: { label: "Đã duyệt", cls: "bg-success/10 text-success" },
+  rejected: { label: "Bị từ chối", cls: "bg-danger/10 text-danger" },
+};
 
 export default function DoctorSchedule() {
   const queryClient = useQueryClient();
@@ -30,6 +35,7 @@ export default function DoctorSchedule() {
     start_time: "08:00",
     end_time: "12:00",
     room: "Phòng khám 1",
+    note: "",
   });
 
   const { data: schedules, isLoading } = useQuery({
@@ -42,7 +48,7 @@ export default function DoctorSchedule() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["doctor", "schedule"] });
       setFormOpen(false);
-      setForm({ days_of_week: [], shift: "morning", start_time: "08:00", end_time: "12:00", room: "Phòng khám 1" });
+      setForm({ days_of_week: [], shift: "morning", start_time: "08:00", end_time: "12:00", room: "Phòng khám 1", note: "" });
     },
   });
 
@@ -51,15 +57,18 @@ export default function DoctorSchedule() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["doctor", "schedule"] }),
   });
 
+  const approvedSchedules = (schedules ?? []).filter((s: any) => s.status !== "rejected");
+
   const stats = useMemo(() => {
-    const totalShifts = schedules?.length ?? 0;
-    const totalHours = (schedules ?? []).reduce((sum, s) => {
+    const approved = (schedules ?? []).filter((s: any) => s.status === "approved");
+    const totalShifts = approved.length;
+    const totalHours = approved.reduce((sum, s) => {
       const [sh, sm] = s.start_time.split(":").map(Number);
       const [eh, em] = s.end_time.split(":").map(Number);
       return sum + (eh * 60 + em - (sh * 60 + sm)) / 60;
     }, 0);
-    const workingDays = new Set((schedules ?? []).map((s) => s.day_of_week)).size;
-    const rooms = new Set((schedules ?? []).map((s) => s.room).filter(Boolean)).size;
+    const workingDays = new Set(approved.map((s) => s.day_of_week)).size;
+    const rooms = new Set(approved.map((s) => s.room).filter(Boolean)).size;
     return { totalShifts, totalHours: Math.round(totalHours), restDays: 7 - workingDays, rooms };
   }, [schedules]);
 
@@ -73,7 +82,7 @@ export default function DoctorSchedule() {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MiniStat label="Ca làm việc" value={stats.totalShifts} />
+        <MiniStat label="Ca làm việc (đã duyệt)" value={stats.totalShifts} />
         <MiniStat label="Tổng giờ" value={`${stats.totalHours}h`} />
         <MiniStat label="Ngày nghỉ" value={stats.restDays} />
         <MiniStat label="Phòng khám" value={stats.rooms} />
@@ -95,15 +104,20 @@ export default function DoctorSchedule() {
             <tr>
               <td className="text-xs text-gray-400 text-center py-4">Ca làm việc</td>
               {WEEKDAYS.map((d) => {
-                const dayRules = (schedules ?? []).filter((s) => s.day_of_week === d.value);
+                const dayRules = approvedSchedules.filter((s: any) => s.day_of_week === d.value);
                 return (
                   <td key={d.value} className="p-2 align-top">
                     <div className="space-y-1.5">
-                      {dayRules.map((s) => (
+                      {dayRules.map((s: any) => (
                         <div key={s.id} className={`rounded-lg border px-2 py-1.5 text-xs relative group ${SHIFT_COLOR[s.shift] ?? "bg-gray-50 border-gray-200"}`}>
                           <p className="font-medium">{SHIFT_LABEL[s.shift] ?? s.shift}</p>
                           <p>{s.start_time.slice(0, 5)}-{s.end_time.slice(0, 5)}</p>
                           {s.room && <p className="text-[10px] opacity-70">{s.room}</p>}
+                          {s.status === "pending" && (
+                            <span className="absolute -top-1.5 -right-1.5 text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-amber-400 text-white">
+                              Chờ duyệt
+                            </span>
+                          )}
                           <button
                             onClick={() => deleteMutation.mutate(s.id)}
                             className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 text-gray-400 hover:text-danger"
@@ -128,21 +142,32 @@ export default function DoctorSchedule() {
         </div>
 
         <div className="space-y-2">
-          {schedules?.map((s) => (
-            <div key={s.id} className="flex items-center justify-between gap-3 border border-gray-100 rounded-xl p-3">
-              <div className="flex items-center gap-3 flex-wrap text-sm">
-                <span className={`text-xs font-medium px-2 py-1 rounded-full ${SHIFT_COLOR[s.shift] ?? "bg-gray-50"}`}>
-                  {SHIFT_LABEL[s.shift] ?? s.shift}
-                </span>
-                <span className="text-gray-600">{WEEKDAYS.find((w) => w.value === s.day_of_week)?.label}</span>
-                <span className="text-gray-400">{s.start_time.slice(0, 5)} – {s.end_time.slice(0, 5)}</span>
-                {s.room && <span className="text-gray-400">{s.room}</span>}
+          {schedules?.map((s: any) => {
+            const status = STATUS_LABEL[s.status] ?? STATUS_LABEL.approved;
+            return (
+              <div key={s.id} className="border border-gray-100 rounded-xl p-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3 flex-wrap text-sm">
+                    <span className={`text-xs font-medium px-2 py-1 rounded-full ${SHIFT_COLOR[s.shift] ?? "bg-gray-50"}`}>
+                      {SHIFT_LABEL[s.shift] ?? s.shift}
+                    </span>
+                    <span className="text-gray-600">{WEEKDAYS.find((w) => w.value === s.day_of_week)?.label}</span>
+                    <span className="text-gray-400">{s.start_time.slice(0, 5)} – {s.end_time.slice(0, 5)}</span>
+                    {s.room && <span className="text-gray-400">{s.room}</span>}
+                    <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${status.cls}`}>{status.label}</span>
+                  </div>
+                  <button onClick={() => deleteMutation.mutate(s.id)} className="text-sm text-danger font-medium">
+                    Xóa
+                  </button>
+                </div>
+                {s.status === "pending" && s.doctor_note && (
+                  <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5 mt-2 flex items-start gap-1.5">
+                    <Clock className="w-3 h-3 mt-0.5 shrink-0" /> {s.doctor_note}
+                  </p>
+                )}
               </div>
-              <button onClick={() => deleteMutation.mutate(s.id)} className="text-sm text-danger font-medium">
-                Xóa
-              </button>
-            </div>
-          ))}
+            );
+          })}
           {!isLoading && (!schedules || schedules.length === 0) && (
             <p className="text-center text-gray-400 text-sm py-6">Chưa có quy tắc ca làm việc nào.</p>
           )}
@@ -154,6 +179,9 @@ export default function DoctorSchedule() {
           </button>
         ) : (
           <div className="mt-4 border border-gray-100 rounded-xl p-4 space-y-3">
+            <p className="text-xs text-gray-400 bg-gray-50 rounded-lg px-2.5 py-1.5">
+              Ca làm việc mới sẽ ở trạng thái "Chờ duyệt" cho tới khi admin xác nhận.
+            </p>
             <div>
               <p className="text-xs font-medium text-gray-500 mb-1.5">Áp dụng cho các ngày</p>
               <div className="flex gap-1.5 flex-wrap">
@@ -180,6 +208,13 @@ export default function DoctorSchedule() {
               <input type="time" value={form.end_time} onChange={(e) => setForm((f) => ({ ...f, end_time: e.target.value }))} className="rounded-lg border border-gray-200 px-2.5 py-2 text-sm" />
               <input value={form.room} onChange={(e) => setForm((f) => ({ ...f, room: e.target.value }))} placeholder="Phòng khám" className="rounded-lg border border-gray-200 px-2.5 py-2 text-sm" />
             </div>
+            <textarea
+              value={form.note}
+              onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
+              placeholder="Ghi chú cho admin (không bắt buộc)..."
+              rows={2}
+              className="w-full rounded-lg border border-gray-200 px-2.5 py-2 text-sm"
+            />
             <div className="flex items-center gap-2">
               <button
                 onClick={() => addMutation.mutate()}
@@ -187,7 +222,7 @@ export default function DoctorSchedule() {
                 className="bg-primary text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50 flex items-center gap-2"
               >
                 {addMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Lưu quy tắc
+                Gửi yêu cầu duyệt
               </button>
               <button onClick={() => setFormOpen(false)} className="text-sm font-medium text-gray-500 px-4 py-2">
                 Hủy

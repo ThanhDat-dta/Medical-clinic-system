@@ -44,7 +44,7 @@ class PatientsController extends AppController
 
         $patientsTable = $this->fetchTable('Patients');
         $patients = $patientsTable->find()
-            ->where(['id IN' => $patientIds])
+            ->where(['Patients.id IN' => $patientIds])
             ->contain(['Users'])
             ->all()
             ->toArray();
@@ -52,8 +52,11 @@ class PatientsController extends AppController
         // Gắn số lần khám với BÁC SĨ NÀY (không phải tổng toàn hệ thống)
         $visitCounts = $appointmentsTable->find()
             ->select(['patient_id' => 'patient_id', 'total' => $appointmentsTable->find()->func()->count('*')])
-            ->where(['doctor_id' => $doctor->id, 'patient_id IN' => $patientIds])
-            ->group('patient_id')
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.patient_id IN' => $patientIds,
+            ])
+            ->group('Appointments.patient_id')
             ->all()
             ->indexBy('patient_id')
             ->toArray();
@@ -72,7 +75,10 @@ class PatientsController extends AppController
 
         // Chỉ cho xem nếu bệnh nhân này đã từng khám với bác sĩ đang đăng nhập
         $hasHistory = $appointmentsTable->find()
-            ->where(['doctor_id' => $doctor->id, 'patient_id' => $patientId])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.patient_id' => $patientId,
+            ])
             ->count();
         if ($hasHistory === 0) {
             $this->requireRole([]); // ném UnauthorizedException
@@ -84,8 +90,11 @@ class PatientsController extends AppController
 
         $visitHistory = $appointmentsTable->find()
             ->contain(['MedicalRecords'])
-            ->where(['doctor_id' => $doctor->id, 'patient_id' => $patientId])
-            ->order(['scheduled_at' => 'DESC'])
+            ->where([
+                'Appointments.doctor_id' => $doctor->id,
+                'Appointments.patient_id' => $patientId,
+            ])
+            ->order(['Appointments.scheduled_at' => 'DESC'])
             ->all()
             ->toArray();
 

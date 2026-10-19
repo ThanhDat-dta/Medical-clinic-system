@@ -1,11 +1,13 @@
 FROM php:8.3-apache
 
 RUN apt-get update && apt-get install -y \
-    libpq-dev libzip-dev libicu-dev libpng-dev libjpeg-dev libfreetype6-dev unzip git curl \
+    libpq-dev libzip-dev libicu-dev libpng-dev libjpeg-dev libfreetype6-dev libwebp-dev unzip git curl \
     && docker-php-ext-configure intl \
-    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
     && docker-php-ext-install pdo pdo_pgsql zip intl gd \
     && a2enmod rewrite headers
+
+RUN printf 'upload_max_filesize=32M\npost_max_size=35M\nmemory_limit=256M\n' > /usr/local/etc/php/conf.d/uploads.ini
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 

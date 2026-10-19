@@ -28,7 +28,7 @@ class AppointmentsTable extends Table
                 "quick_followup", "regular", "first_visit", "deep_consultation", "emergency", "internal",
             ])
             ->inList("status", [
-                "pending", "confirmed", "checked_in", "in_progress", "completed", "cancelled", "no_show",
+                "pending", "confirmed", "checked_in", "in_progress", "completed", "cancelled", "no_show", "late",
             ]);
 
         return $validator;

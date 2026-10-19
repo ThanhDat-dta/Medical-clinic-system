@@ -44,6 +44,8 @@ Configure::load('app', 'default', false);
 \Cake\Datasource\ConnectionManager::setConfig(Configure::consume('Datasources'));
 \Cake\Cache\Cache::setConfig(Configure::consume('Cache'));
 \Cake\Log\Log::setConfig(Configure::consume('Log'));
+\Cake\Mailer\Mailer::setConfig(Configure::read('Email', []));
+\Cake\Mailer\TransportFactory::setConfig(Configure::read('EmailTransport', []));
 
 date_default_timezone_set(Configure::read('App.defaultTimezone'));
 mb_internal_encoding(Configure::read('App.encoding'));
