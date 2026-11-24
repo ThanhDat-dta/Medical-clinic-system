@@ -11,6 +11,10 @@ use Cake\Routing\RouteBuilder;
  */
 return function (RouteBuilder $routes): void {
     $routes->setExtensions(['json']);
+    $routes->post(
+        '/internal/phase3-identity',
+        ['controller' => 'Phase3Identity', 'action' => 'index']
+    );
 
     $routes->prefix('Api', function (RouteBuilder $routes): void {
         $routes->setExtensions(['json']);
