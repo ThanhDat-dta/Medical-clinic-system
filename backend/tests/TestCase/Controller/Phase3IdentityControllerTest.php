@@ -454,7 +454,7 @@ final class Phase3IdentityControllerTest extends TestCase
         $_ENV['PHASE3_IDENTITY_ENVIRONMENT_ID'] = 'synthetic-test';
         $_ENV['PHASE3_IDENTITY_INSTANCE_ID'] = 'instance-test';
         $_ENV['PHASE3_IDENTITY_DB_DATABASE'] = 'mcs_phase3_test_controller';
-        
+
         $controller = $this->invokeController(
             'POST',
             [

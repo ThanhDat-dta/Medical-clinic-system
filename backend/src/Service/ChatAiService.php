@@ -2108,7 +2108,7 @@ class ChatAiService
                 );
         }
     }
-    
+
     public function getLatestConversation(int $patientUserId): ?array
     {
         $connection = $this->getTableLocator()

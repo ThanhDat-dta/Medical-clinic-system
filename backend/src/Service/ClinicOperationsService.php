@@ -593,7 +593,7 @@ final class ClinicOperationsService implements ClinicOperationsGateway
             $payload,
             'QueueEntry',
             function (Connection $connection, TransactionalAuditWriter $audit) use ($payload, $actorId, $ipAddress): array {
-                
+
             $doctor = $connection->execute(
                 'SELECT public.lock_doctor_for_clinic_operation(:id) AS employment_status',
                 ['id' => $payload['doctor_id']]
@@ -602,7 +602,7 @@ final class ClinicOperationsService implements ClinicOperationsGateway
             if (!$doctor || $doctor['employment_status'] !== 'active') {
                 throw new RuntimeException('DOCTOR_INACTIVE');
             }
-    
+
             $reference = $connection->execute(
                 'SELECT patient_id, appointment_id FROM check_ins WHERE id = :id',
                 ['id' => $payload['previous_check_in_id']]
@@ -1383,8 +1383,8 @@ final class ClinicOperationsService implements ClinicOperationsGateway
             if (!$record) {
                 throw new RuntimeException('MEDICAL_RECORD_REQUIRED');
             }
-            
-            
+
+
             $checkIn = $connection->execute(
                 'SELECT id, patient_id, appointment_id, status
                 FROM check_ins
@@ -1497,7 +1497,7 @@ final class ClinicOperationsService implements ClinicOperationsGateway
             if ($encounter['status'] !== 'in_progress') {
                 throw new RuntimeException('ENCOUNTER_NOT_ACTIVE');
             }
-            
+
             $checkIn = $connection->execute(
                 'SELECT id, patient_id, appointment_id, status
                 FROM check_ins
@@ -1572,7 +1572,7 @@ final class ClinicOperationsService implements ClinicOperationsGateway
         });
     }
 
-    
+
     private function idempotentQueueTransition(
         string $operation,
         int $entryId,

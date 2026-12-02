@@ -207,7 +207,7 @@ final class ClinicPostgresDriver extends Postgres
             $failure
         );
     }
-    
+
     private function assertSafe(): void
     {
         if ($this->unsafeOutcome !== null) {

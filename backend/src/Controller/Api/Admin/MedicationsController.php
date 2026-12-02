@@ -578,7 +578,7 @@ class MedicationsController extends AppController
     {
         return rtrim(rtrim(number_format($quantity, 3, '.', ''), '0'), '.');
     }
-    
+
     private function prescriptionContainments(): array
     {
         $contain = [

@@ -791,7 +791,7 @@ final class ClinicOperationsTransactionBoundaryIntegrationTest extends TestCase
         );
     }
 
-    
+
     public function testLostConnectionAtCommitRequiresOperatorReconciliation(): void
     {
         self::markTestSkipped(

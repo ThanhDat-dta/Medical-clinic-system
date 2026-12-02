@@ -40,7 +40,7 @@ class ChatController extends AppController
         return $this->respond(['conversation' => $conversation], 201);
     }
 
-    
+
     public function sendMessage($id)
     {
         $this->requireRole(['patient']);

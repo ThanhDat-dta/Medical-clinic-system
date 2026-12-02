@@ -195,7 +195,7 @@ final class OpenAiProviderTest extends TestCase
 
         $this->assertProviderOutcome(AiProviderException::UNKNOWN);
     }
-    
+
     public function testClassifiesHttpTransportExceptionAsUnknown(): void
     {
         // Register a mock for a deliberately different URL.

@@ -302,7 +302,7 @@ final class SettingsControllerTransactionTest extends TestCase
             ]
         );
 
-        
+
         $controller->update();
 
         self::assertSame(503, $controller->getResponse()->getStatusCode());
