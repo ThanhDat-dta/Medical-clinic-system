@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, X } from "lucide-react";
 import { api } from "../../services/api";
 import type { DoctorQualification } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const STATUS_TABS = [
   { key: "pending", label: "Chờ xử lý" },
@@ -47,9 +48,9 @@ export default function AdminDoctorVerifications() {
     try {
       const { data } = await api.get<{ url: string }>(`/admin/doctor-verifications/${id}/document`);
       preview.location.href = data.url;
-    } catch (error: any) {
+    } catch (error: unknown) {
       preview.close();
-      setDocumentError(error?.response?.data?.error ?? "Không thể mở tài liệu xác minh.");
+      setDocumentError(getApiErrorMessage(error, "Không thể mở tài liệu xác minh."));
     }
   }
 
@@ -141,9 +142,7 @@ export default function AdminDoctorVerifications() {
             {documentError && <p role="alert" className="w-full text-sm text-danger">{documentError}</p>}
             {(approveMutation.isError || rejectMutation.isError) && (
               <p role="alert" className="w-full text-sm text-danger">
-                {(approveMutation.error as any)?.response?.data?.error
-                  ?? (rejectMutation.error as any)?.response?.data?.error
-                  ?? "Không thể cập nhật trạng thái xác minh."}
+                {getApiErrorMessage(approveMutation.error ?? rejectMutation.error, "Không thể cập nhật trạng thái xác minh.")}
               </p>
             )}
           </div>

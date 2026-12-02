@@ -7,7 +7,7 @@ import {
   HeartPulse, Brain, Bone, Smile, Baby,
 } from "lucide-react";
 import { api } from "../../services/api";
-import { useAuth } from "../../hooks/useAuth";
+import { useAuth } from "../../hooks/authContext";
 import PublicNavbar from "../../components/PublicNavbar";
 import PublicFooter from "../../components/PublicFooter";
 import PatientAppointmentsSection from "../../components/PatientAppointmentsSection";
@@ -15,7 +15,7 @@ import ClinicReviewsSection from "../../components/ClinicReviewsSection";
 import ChatWidget from "../../components/ChatWidget";
 import type { Specialty, Doctor } from "../../types";
 
-const SPECIALTY_ICON: Record<string, { icon: any; bg: string; fg: string }> = {
+const SPECIALTY_ICON: Record<string, { icon: import("../../types").IconComponent; bg: string; fg: string }> = {
   "noi-tong-quat": { icon: HeartPulse, bg: "bg-blue-50", fg: "text-blue-500" },
   "nhi-khoa": { icon: Baby, bg: "bg-emerald-50", fg: "text-emerald-500" },
   "san-phu-khoa": { icon: HeartPulse, bg: "bg-pink-50", fg: "text-pink-500" },

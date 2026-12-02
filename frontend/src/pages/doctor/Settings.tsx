@@ -1,12 +1,31 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { FileText, Loader2, Upload } from "lucide-react";
 import { api } from "../../services/api";
-import type { DoctorQualification, Specialty } from "../../types";
+import type { Doctor, DoctorQualification, Specialty } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
+
+type DoctorSettingsTab = "profile" | "qualifications" | "schedule" | "notifications" | "security";
+interface DoctorSettingsForm {
+  display_name: string;
+  primary_specialty_id: string;
+  phone: string;
+  years_of_experience: string;
+  default_room: string;
+  biography: string;
+}
+
+const SETTINGS_TABS: { key: DoctorSettingsTab; label: string }[] = [
+  { key: "profile", label: "Hồ sơ bác sĩ" },
+  { key: "qualifications", label: "Bằng cấp" },
+  { key: "schedule", label: "Cài đặt lịch" },
+  { key: "notifications", label: "Thông báo" },
+  { key: "security", label: "Bảo mật" },
+];
 
 export default function DoctorSettings() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"profile" | "qualifications" | "schedule" | "notifications" | "security">("profile");
+  const [tab, setTab] = useState<DoctorSettingsTab>("profile");
   const [msg, setMsg] = useState<{ type: "ok" | "error"; text: string } | null>(null);
   const qualificationFileRef = useRef<HTMLInputElement>(null);
   const [qualificationFile, setQualificationFile] = useState<File | null>(null);
@@ -20,7 +39,7 @@ export default function DoctorSettings() {
 
   const { data: doctor, isLoading } = useQuery({
     queryKey: ["doctor", "profile"],
-    queryFn: async () => (await api.get("/doctor/profile")).data.doctor,
+    queryFn: async () => (await api.get<{ doctor: Doctor }>("/doctor/profile")).data.doctor,
   });
 
   const { data: specialties } = useQuery({
@@ -34,23 +53,16 @@ export default function DoctorSettings() {
       (await api.get<{ qualifications: DoctorQualification[] }>("/doctor/qualifications")).data.qualifications,
   });
 
-  const [form, setForm] = useState({
-    display_name: "", primary_specialty_id: "", phone: "", years_of_experience: "",
-    default_room: "", biography: "",
-  });
-
-  useEffect(() => {
-    if (doctor) {
-      setForm({
-        display_name: doctor.doctor_profile?.display_name ?? "",
-        primary_specialty_id: String(doctor.primary_specialty_id ?? ""),
-        phone: doctor.user?.phone ?? "",
-        years_of_experience: String(doctor.doctor_profile?.years_of_experience ?? ""),
-        default_room: doctor.doctor_profile?.default_room ?? "",
-        biography: doctor.doctor_profile?.biography ?? "",
-      });
-    }
-  }, [doctor]);
+  const [formOverrides, setFormOverrides] = useState<Partial<DoctorSettingsForm>>({});
+  const form: DoctorSettingsForm = {
+    display_name: doctor?.doctor_profile?.display_name ?? "",
+    primary_specialty_id: String(doctor?.primary_specialty_id ?? ""),
+    phone: doctor?.user?.phone ?? "",
+    years_of_experience: String(doctor?.doctor_profile?.years_of_experience ?? ""),
+    default_room: doctor?.doctor_profile?.default_room ?? "",
+    biography: doctor?.doctor_profile?.biography ?? "",
+    ...formOverrides,
+  };
 
   const saveMutation = useMutation({
     mutationFn: async () => api.patch("/doctor/profile", form),
@@ -59,7 +71,7 @@ export default function DoctorSettings() {
       queryClient.invalidateQueries({ queryKey: ["doctor", "profile"] });
       queryClient.invalidateQueries({ queryKey: ["doctor", "profile-mini"] });
     },
-    onError: (err: any) => setMsg({ type: "error", text: err?.response?.data?.error ?? "Lưu thất bại." }),
+    onError: (err: unknown) => setMsg({ type: "error", text: getApiErrorMessage(err, "Lưu thất bại.") }),
   });
 
   const submitQualificationMutation = useMutation({
@@ -84,9 +96,8 @@ export default function DoctorSettings() {
       if (qualificationFileRef.current) qualificationFileRef.current.value = "";
       await queryClient.invalidateQueries({ queryKey: ["doctor", "qualifications"] });
     },
-    onError: (error: any) => setQualificationError(
-      error?.response?.data?.error ?? error?.message ?? "Không thể gửi hồ sơ xác minh."
-    ),
+    onError: (error: unknown) =>
+      setQualificationError(getApiErrorMessage(error, "Không thể gửi hồ sơ xác minh.")),
   });
 
   const uploadQualificationDocumentMutation = useMutation({
@@ -101,9 +112,8 @@ export default function DoctorSettings() {
       setQualificationError(null);
       await queryClient.invalidateQueries({ queryKey: ["doctor", "qualifications"] });
     },
-    onError: (error: any) => setQualificationError(
-      error?.response?.data?.error ?? "Không thể tải tài liệu xác minh lên."
-    ),
+    onError: (error: unknown) =>
+      setQualificationError(getApiErrorMessage(error, "Không thể tải tài liệu xác minh lên.")),
   });
 
   const initials = (doctor?.doctor_profile?.display_name ?? "BS").replace(/^BS\.?\s*/i, "").charAt(0).toUpperCase();
@@ -111,19 +121,13 @@ export default function DoctorSettings() {
   return (
     <div>
       <div className="flex gap-2 mb-5">
-        {[
-          ["profile", "Hồ sơ bác sĩ"],
-          ["qualifications", "Bằng cấp"],
-          ["schedule", "Cài đặt lịch"],
-          ["notifications", "Thông báo"],
-          ["security", "Bảo mật"],
-        ].map(([k, l]) => (
+        {SETTINGS_TABS.map(({ key, label }) => (
           <button
-            key={k}
-            onClick={() => setTab(k as any)}
-            className={`text-sm font-medium px-4 py-2 rounded-lg ${tab === k ? "bg-primary text-white" : "bg-white border border-gray-200 text-gray-600"}`}
+            key={key}
+            onClick={() => setTab(key)}
+            className={`text-sm font-medium px-4 py-2 rounded-lg ${tab === key ? "bg-primary text-white" : "bg-white border border-gray-200 text-gray-600"}`}
           >
-            {l}
+            {label}
           </button>
         ))}
       </div>
@@ -151,12 +155,12 @@ export default function DoctorSettings() {
               </p>
             )}
             <div className="grid sm:grid-cols-2 gap-4">
-              <Field label="Họ và tên" value={form.display_name} onChange={(v) => setForm((f) => ({ ...f, display_name: v }))} />
+              <Field label="Họ và tên" value={form.display_name} onChange={(v) => setFormOverrides((f) => ({ ...f, display_name: v }))} />
               <div>
                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">Chuyên khoa</label>
                 <select
                   value={form.primary_specialty_id}
-                  onChange={(e) => setForm((f) => ({ ...f, primary_specialty_id: e.target.value }))}
+                  onChange={(e) => setFormOverrides((f) => ({ ...f, primary_specialty_id: e.target.value }))}
                   className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                 >
                   {specialties?.map((s) => (
@@ -164,16 +168,16 @@ export default function DoctorSettings() {
                   ))}
                 </select>
               </div>
-              <Field label="Số điện thoại" value={form.phone} onChange={(v) => setForm((f) => ({ ...f, phone: v }))} />
+              <Field label="Số điện thoại" value={form.phone} onChange={(v) => setFormOverrides((f) => ({ ...f, phone: v }))} />
               <Field label="Email" value={doctor?.user?.email ?? ""} onChange={() => {}} disabled />
-              <Field label="Số năm kinh nghiệm" type="number" value={form.years_of_experience} onChange={(v) => setForm((f) => ({ ...f, years_of_experience: v }))} />
-              <Field label="Phòng khám mặc định" value={form.default_room} onChange={(v) => setForm((f) => ({ ...f, default_room: v }))} />
+              <Field label="Số năm kinh nghiệm" type="number" value={form.years_of_experience} onChange={(v) => setFormOverrides((f) => ({ ...f, years_of_experience: v }))} />
+              <Field label="Phòng khám mặc định" value={form.default_room} onChange={(v) => setFormOverrides((f) => ({ ...f, default_room: v }))} />
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">Giới thiệu bản thân</label>
                 <textarea
                   rows={3}
                   value={form.biography}
-                  onChange={(e) => setForm((f) => ({ ...f, biography: e.target.value }))}
+                  onChange={(e) => setFormOverrides((f) => ({ ...f, biography: e.target.value }))}
                   className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                 />
               </div>

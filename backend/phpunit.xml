@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="config/bootstrap.php" colors="true" cacheDirectory="tmp/phpunit-cache">
+    <testsuites>
+        <testsuite name="Clinic application tests">
+            <directory>tests</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

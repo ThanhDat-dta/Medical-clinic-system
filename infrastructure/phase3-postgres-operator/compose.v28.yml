@@ -1,0 +1,43 @@
+
+name: mcs-v28-isolated
+
+services:
+  postgres:
+    image: postgres@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    container_name: mcs-v28-postgres
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: mcs_v28_provisioner
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_password
+    volumes:
+      - mcs_v28_pgdata:/var/lib/postgresql/data
+    networks:
+      - v28_internal
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d postgres
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    shm_size: 256mb
+
+volumes:
+  mcs_v28_pgdata:
+    name: mcs-v28-isolated_pgdata
+
+networks:
+  v28_internal:
+    name: mcs-v28-isolated_internal
+    driver: bridge
+    internal: true
+
+secrets:
+  postgres_password:
+    file: ./postgres_password.txt

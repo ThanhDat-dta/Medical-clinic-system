@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="tests/Support/phase3-isolated-bootstrap.php" colors="true" stopOnFailure="true" stopOnError="true" cacheDirectory="tmp/phpunit-phase3-isolated-cache">
+    <testsuites>
+        <testsuite name="Phase 3 isolated operations">
+            <file>tests/TestCase/Integration/Phase3OperationsIntegrationTest.php</file>
+        </testsuite>
+    </testsuites>
+</phpunit>

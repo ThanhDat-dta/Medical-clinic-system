@@ -19,7 +19,11 @@ class MedicalImagesController extends AppController
     public function beforeFilter(EventInterface $event)
     {
         parent::beforeFilter($event);
-        $this->requireRole(['patient', 'doctor', 'admin']);
+        if ($this->currentUserRole() === 'admin') {
+            $this->logSensitiveAccess('access_medical_images', 'MedicalImageCollection', null, false);
+        }
+        $this->requireRole(['patient', 'doctor']);
+        $this->requireActiveDoctor();
     }
 
     public function index()
@@ -44,7 +48,9 @@ class MedicalImagesController extends AppController
 
         $visibleImages = [];
         foreach ($images as $image) {
-            if ($this->canAccessImage($image)) {
+            $allowed = $this->canAccessImage($image);
+            $this->logSensitiveAccess('view_medical_image', 'MedicalImage', (int)$image->id, $allowed);
+            if ($allowed) {
                 $visibleImages[] = $this->publicImageData($image);
             }
         }
@@ -146,13 +152,16 @@ class MedicalImagesController extends AppController
             throw $exception;
         }
 
+        $this->logSensitiveAccess('upload_medical_image', 'MedicalImage', (int)$entity->id, true);
         return $this->respond(['medical_image' => $this->publicImageData($entity)], 201);
     }
 
     public function url($id)
     {
         $image = $this->fetchTable('MedicalImages')->get($id);
-        if (!$this->canAccessImage($image)) {
+        $allowed = $this->canAccessImage($image);
+        $this->logSensitiveAccess('download_medical_image', 'MedicalImage', (int)$image->id, $allowed);
+        if (!$allowed) {
             return $this->respondError('Bạn không có quyền xem tệp y tế này.', 403);
         }
 

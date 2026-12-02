@@ -1,0 +1,17 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Test\Support;
+
+enum B06Checkpoint: string
+{
+    case AFTER_LEDGER_INSERT = 'AFTER_LEDGER_INSERT';
+    case AFTER_CLOSE_C1 = 'AFTER_CLOSE_C1';
+    case AFTER_C2_INSERT = 'AFTER_C2_INSERT';
+    case AFTER_COUNTER_UPDATE = 'AFTER_COUNTER_UPDATE';
+    case AFTER_Q2_INSERT = 'AFTER_Q2_INSERT';
+    case AFTER_EVENT_INSERT = 'AFTER_EVENT_INSERT';
+    case AFTER_AUDIT_INSERT = 'AFTER_AUDIT_INSERT';
+    case AFTER_LEDGER_UPDATE = 'AFTER_LEDGER_UPDATE';
+    case BEFORE_COMMIT = 'BEFORE_COMMIT';
+}

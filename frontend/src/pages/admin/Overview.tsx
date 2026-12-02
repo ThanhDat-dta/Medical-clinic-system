@@ -29,7 +29,7 @@ const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
 
 export default function AdminOverview() {
   const chartSectionRef = useRef<HTMLDivElement>(null);
-  const [shouldLoadChart, setShouldLoadChart] = useState(false);
+  const [shouldLoadChart, setShouldLoadChart] = useState(() => typeof IntersectionObserver === "undefined");
   const { data, isLoading } = useQuery({
     queryKey: ["admin", "dashboard"],
     queryFn: async () => (await api.get<DashboardData>("/admin/dashboard")).data,
@@ -38,11 +38,7 @@ export default function AdminOverview() {
   useEffect(() => {
     const chartSection = chartSectionRef.current;
     if (!chartSection) return;
-    if (!("IntersectionObserver" in window)) {
-      setShouldLoadChart(true);
-      return;
-    }
-
+    if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
@@ -80,7 +76,7 @@ export default function AdminOverview() {
             {isLoading ? (
               <div className="skeleton h-7 w-14 mb-1" />
             ) : (
-              <p className="text-2xl font-bold text-gray-900">{(data as any)?.[key] ?? 0}</p>
+              <p className="text-2xl font-bold text-gray-900">{data?.[key] ?? 0}</p>
             )}
             <p className="text-sm text-gray-500">{label}</p>
           </div>
@@ -109,10 +105,10 @@ export default function AdminOverview() {
             return (
               <div key={a.id} className="flex items-center gap-3 px-5 py-3">
                 <div className="w-9 h-9 rounded-full bg-blue-50 text-primary flex items-center justify-center text-xs font-semibold shrink-0">
-                  {(a.patient as any)?.full_name?.charAt(0) ?? "?"}
+                  {a.patient?.full_name?.charAt(0) ?? "?"}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-gray-900 truncate">{(a.patient as any)?.full_name}</p>
+                  <p className="text-sm font-medium text-gray-900 truncate">{a.patient?.full_name}</p>
                   <p className="text-xs text-gray-400">
                     {a.doctor?.doctor_profile?.display_name} · {format(parseISO(a.scheduled_at), "dd/MM/yyyy HH:mm")}
                   </p>

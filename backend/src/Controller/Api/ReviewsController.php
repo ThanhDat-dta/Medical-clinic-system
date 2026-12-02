@@ -126,6 +126,10 @@ class ReviewsController extends AppController
         if ($comment === '' || mb_strlen($comment) > 500) {
             return $this->respondError('Nội dung đánh giá bắt buộc và tối đa 500 ký tự.', 422);
         }
+        if (array_key_exists('is_anonymous', $data) && !is_bool($data['is_anonymous'])) {
+            return $this->respondError('Trạng thái ẩn danh phải là giá trị boolean.', 422);
+        }
+        $isAnonymous = $data['is_anonymous'] ?? true;
 
         $allowedTags = ['Bác sĩ tận tâm', 'Đúng giờ hẹn', 'Nhân viên thân thiện', 'Cơ sở sạch sẽ', 'Thủ tục nhanh'];
         $tags = $data['tags'] ?? [];
@@ -164,7 +168,8 @@ class ReviewsController extends AppController
             $appointmentId,
             $rating,
             $comment,
-            $tags
+            $tags,
+            $isAnonymous
         ) {
             $connection->execute(
                 'SELECT pg_advisory_xact_lock(5, CAST(:appointment_id AS INTEGER))',
@@ -189,7 +194,7 @@ class ReviewsController extends AppController
                 'facility_rating' => $data['facility_rating'] ?? null,
                 'tags' => array_values(array_unique($tags)),
                 'comment' => $comment,
-                'is_anonymous' => filter_var($data['is_anonymous'] ?? true, FILTER_VALIDATE_BOOLEAN),
+                'is_anonymous' => $isAnonymous,
                 'status' => 'pending',
                 'moderator_note' => null,
                 'moderated_by' => null,

@@ -4,6 +4,7 @@ import { Bell, CheckCheck } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
 import type { AppNotification } from "../types";
+import { getApiErrorMessage } from "../utils/apiError";
 
 export default function NotificationBell() {
   const queryClient = useQueryClient();
@@ -21,8 +22,8 @@ export default function NotificationBell() {
       setError(null);
       await queryClient.invalidateQueries({ queryKey: ["notifications", "mine"] });
     },
-    onError: (requestError: any) =>
-      setError(requestError?.response?.data?.error ?? "Không thể cập nhật thông báo."),
+    onError: (requestError: unknown) =>
+      setError(getApiErrorMessage(requestError, "Không thể cập nhật thông báo.")),
   });
   const markAllMutation = useMutation({
     mutationFn: async () => api.patch("/notifications/mark-all-read"),
@@ -30,8 +31,8 @@ export default function NotificationBell() {
       setError(null);
       await queryClient.invalidateQueries({ queryKey: ["notifications", "mine"] });
     },
-    onError: (requestError: any) =>
-      setError(requestError?.response?.data?.error ?? "Không thể cập nhật thông báo."),
+    onError: (requestError: unknown) =>
+      setError(getApiErrorMessage(requestError, "Không thể cập nhật thông báo.")),
   });
   const unreadCount = notifications?.filter((notification) => !notification.is_read).length ?? 0;
 

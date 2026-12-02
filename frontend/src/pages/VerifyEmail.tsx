@@ -2,6 +2,7 @@ import { FormEvent, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Loader2, MailCheck } from "lucide-react";
 import { api } from "../services/api";
+import { getApiErrorMessage } from "../utils/apiError";
 
 export default function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
@@ -10,6 +11,7 @@ export default function VerifyEmailPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [verified, setVerified] = useState(false);
 
   async function handleVerify(e: FormEvent) {
     e.preventDefault();
@@ -19,8 +21,9 @@ export default function VerifyEmailPage() {
     try {
       const response = await api.post("/auth/verify-email", { email: email.trim(), code });
       setMessage(response.data.message ?? "Xác thực email thành công.");
-    } catch (err: any) {
-      setError(err?.response?.data?.error ?? "Không xác thực được email. Vui lòng thử lại.");
+      setVerified(true);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Không xác thực được email. Vui lòng thử lại."));
     } finally {
       setIsLoading(false);
     }
@@ -33,8 +36,8 @@ export default function VerifyEmailPage() {
     try {
       const response = await api.post("/auth/resend-email-verification", { email: email.trim() });
       setMessage(response.data.message ?? "Nếu email hợp lệ, mã xác nhận sẽ được gửi.");
-    } catch (err: any) {
-      setError(err?.response?.data?.error ?? "Chưa gửi được mã xác thực. Vui lòng thử lại.");
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Chưa gửi được mã xác thực. Vui lòng thử lại."));
     } finally {
       setIsLoading(false);
     }
@@ -56,6 +59,11 @@ export default function VerifyEmailPage() {
         <form onSubmit={handleVerify} className="space-y-4">
           {error && <div className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{error}</div>}
           {message && <div className="rounded-lg bg-success/10 px-3 py-2 text-sm text-success">{message}</div>}
+          {verified && (
+            <Link to="/login" className="block rounded-lg bg-primary px-3 py-2.5 text-center text-sm font-medium text-white hover:bg-primary/90">
+              Tiếp tục đăng nhập
+            </Link>
+          )}
 
           <div>
             <label htmlFor="verification-email" className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">

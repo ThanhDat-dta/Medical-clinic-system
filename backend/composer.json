@@ -4,7 +4,7 @@
     "type": "project",
     "license": "MIT",
     "require": {
-        "php": ">=8.2",
+        "php": ">=8.3",
         "cakephp/cakephp": "^5.1",
         "cakephp/migrations": "^4.0",
         "cakephp/authentication": "^3.0",
@@ -32,8 +32,7 @@
         }
     },
     "scripts": {
-        "post-install-cmd": "App\\Console\\Installer::postInstall",
-        "post-create-project-cmd": "App\\Console\\Installer::postInstall"
+        "test:phase3-isolated": "@php tests/Support/run-phase3-isolated.php"
     },
     "config": {
         "sort-packages": true,

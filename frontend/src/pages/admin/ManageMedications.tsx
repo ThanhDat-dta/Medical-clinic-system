@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, Plus, Star, X, Loader2 } from "lucide-react";
 import { api } from "../../services/api";
 import type { Doctor, Specialty } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   active: { label: "Hoạt động", cls: "bg-success/10 text-success" },
@@ -27,11 +28,18 @@ const EMPTY_FORM: DoctorForm = {
   display_name: "", email: "", phone: "", primary_specialty_id: "", license_number: "",
   years_of_experience: "", consultation_fee: "300000", hospital_name: "", default_room: "", biography: "",
 };
+const DOCTOR_STATUS_FILTERS = [
+  { key: "all", label: "Tất cả" },
+  { key: "active", label: "Hoạt động" },
+  { key: "on_leave", label: "Tạm nghỉ" },
+  { key: "inactive", label: "Ngừng" },
+] as const;
+type DoctorStatusFilter = (typeof DOCTOR_STATUS_FILTERS)[number]["key"];
 
 export default function AdminManageDoctors() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "on_leave" | "inactive">("all");
+  const [statusFilter, setStatusFilter] = useState<DoctorStatusFilter>("all");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -83,7 +91,7 @@ export default function AdminManageDoctors() {
       setForm(EMPTY_FORM);
       setError(null);
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Lưu thất bại, vui lòng kiểm tra lại thông tin."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Lưu thất bại, vui lòng kiểm tra lại thông tin.")),
   });
 
   const deleteMutation = useMutation({
@@ -128,20 +136,15 @@ export default function AdminManageDoctors() {
             />
           </div>
           <div className="flex gap-1.5 flex-wrap">
-            {[
-              ["all", "Tất cả"],
-              ["active", "Hoạt động"],
-              ["on_leave", "Tạm nghỉ"],
-              ["inactive", "Ngừng"],
-            ].map(([k, l]) => (
+            {DOCTOR_STATUS_FILTERS.map(({ key, label }) => (
               <button
-                key={k}
-                onClick={() => setStatusFilter(k as any)}
+                key={key}
+                onClick={() => setStatusFilter(key)}
                 className={`text-xs font-medium px-2.5 py-1.5 rounded-full border ${
-                  statusFilter === k ? "border-primary text-primary bg-primary/5" : "border-gray-200 text-gray-500"
+                  statusFilter === key ? "border-primary text-primary bg-primary/5" : "border-gray-200 text-gray-500"
                 }`}
               >
-                {l}
+                {label}
               </button>
             ))}
           </div>
@@ -321,7 +324,7 @@ function InfoBox({ label, value }: { label: string; value: string }) {
   );
 }
 
-function StatBox({ value, label }: { value: any; label: string }) {
+function StatBox({ value, label }: { value: string | number; label: string }) {
   return (
     <div className="bg-gray-50 rounded-lg p-3 text-center">
       <p className="text-lg font-semibold text-gray-900">{value}</p>

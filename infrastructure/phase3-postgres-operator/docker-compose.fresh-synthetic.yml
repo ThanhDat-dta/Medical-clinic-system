@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${PHASE3_PROVISIONING_ADMIN:?Set PHASE3_PROVISIONING_ADMIN in the external settings file}
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_bootstrap_password
+    secrets:
+      - pg_bootstrap_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - type: bind
+        source: ../../database/migrations
+        target: /phase3/migrations
+        read_only: true
+      - type: bind
+        source: .
+        target: /phase3/operator
+        read_only: true
+    networks:
+      - phase3_internal
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d postgres
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+secrets:
+  pg_bootstrap_password:
+    file: ${PHASE3_BOOTSTRAP_SECRET_FILE:?Set PHASE3_BOOTSTRAP_SECRET_FILE to an external secret file}
+
+volumes:
+  pgdata:
+
+networks:
+  phase3_internal:
+    internal: true

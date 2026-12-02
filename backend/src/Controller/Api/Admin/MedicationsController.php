@@ -149,17 +149,13 @@ class MedicationsController extends AppController
                 'Prescriptions.dispensing_status' => 'prescribed',
                 'Prescriptions.is_official' => true,
             ])
-            ->contain([
-                'PrescriptionItems.Medications',
-                'MedicalRecords.Doctors.DoctorProfiles',
-                'MedicalRecords.Appointments.Patients.PatientAllergies',
-                'MedicalRecords.Appointments.Specialties',
-            ])
+            ->contain($this->prescriptionContainments())
+            ->matching('MedicalRecords', static fn($query) => $query->where(['MedicalRecords.is_published' => true]))
             ->order(['Prescriptions.created_at' => 'ASC'])
             ->all()
             ->toArray();
 
-        return $this->respond(['prescriptions' => $prescriptions]);
+        return $this->respond(['prescriptions' => array_map([$this, 'dispensingData'], $prescriptions)]);
     }
 
     public function prescriptionHistory()
@@ -169,18 +165,68 @@ class MedicationsController extends AppController
                 'Prescriptions.dispensing_status IN' => ['dispensed', 'cancelled'],
                 'Prescriptions.is_official' => true,
             ])
-            ->contain([
-                'PrescriptionItems.Medications',
-                'MedicalRecords.Doctors.DoctorProfiles',
-                'MedicalRecords.Appointments.Patients.PatientAllergies',
-                'MedicalRecords.Appointments.Specialties',
-            ])
+            ->contain($this->prescriptionContainments())
+            ->matching('MedicalRecords', static fn($query) => $query->where(['MedicalRecords.is_published' => true]))
             ->order(['Prescriptions.created_at' => 'DESC'])
             ->limit(100)
             ->all()
             ->toArray();
 
-        return $this->respond(['prescriptions' => $prescriptions]);
+        return $this->respond(['prescriptions' => array_map([$this, 'dispensingData'], $prescriptions)]);
+    }
+
+    private function dispensingData($prescription): array
+    {
+        $record = $prescription->medical_record;
+        $appointment = $record?->appointment;
+        $patient = $appointment?->patient ?? $record?->encounter?->patient;
+        if (!$record || !$patient) {
+            throw new \RuntimeException('DISPENSING_PATIENT_NOT_FOUND');
+        }
+
+        $warnings = [];
+        $items = [];
+        foreach ($prescription->prescription_items as $item) {
+            $medication = $item->medication;
+            if ($medication) {
+                $names = mb_strtolower(implode(' ', [
+                    $medication->name,
+                    (string)$medication->generic_name,
+                    (string)$medication->description,
+                ]));
+                foreach ($patient->patient_allergies as $allergy) {
+                    $allergen = mb_strtolower(trim((string)$allergy->allergen));
+                    if ($allergen !== '' && str_contains($names, $allergen)) {
+                        $warnings[] = (string)$medication->name;
+                        break;
+                    }
+                }
+            }
+            $items[] = [
+                'id' => (int)$item->id,
+                'medication_id' => $item->medication_id === null ? null : (int)$item->medication_id,
+                'medication_name' => (string)$item->medication_name,
+                'dosage' => $item->dosage,
+                'instructions' => $item->instructions,
+                'total_quantity' => $item->total_quantity,
+                'medication' => $medication ? [
+                    'indication' => $medication->indication,
+                    'dispensing_unit' => $medication->dispensing_unit,
+                ] : null,
+            ];
+        }
+
+        return [
+            'id' => (int)$prescription->id,
+            'created_at' => $prescription->created_at,
+            'dispensing_status' => (string)$prescription->dispensing_status,
+            'patient_name' => (string)$patient->full_name,
+            'doctor_name' => $record->doctor?->doctor_profile?->display_name,
+            'specialty_name' => $appointment?->specialty?->name,
+            'scheduled_at' => $appointment?->scheduled_at,
+            'allergy_warnings' => array_values(array_unique($warnings)),
+            'prescription_items' => $items,
+        ];
     }
 
     public function dispense($id)
@@ -204,6 +250,13 @@ class MedicationsController extends AppController
             }
             if (!$current->is_official) {
                 $error = ['Chỉ có thể phát đơn thuốc chính thức.', 422];
+                return null;
+            }
+            if (!$connection->execute(
+                'SELECT id FROM medical_records WHERE id = :id AND is_published IS TRUE FOR SHARE',
+                ['id' => $current->medical_record_id]
+            )->fetch('assoc')) {
+                $error = ['Chỉ có thể phát đơn khi hồ sơ đã được công bố.', 409];
                 return null;
             }
             if (empty($current->prescription_items)) {
@@ -297,12 +350,14 @@ class MedicationsController extends AppController
         $prescriptionsTable = $this->fetchTable('Prescriptions');
         $connection = $prescriptionsTable->getConnection();
         $error = null;
+        $unpublishedReturn = false;
         $prescription = $connection->transactional(function () use (
             $prescriptionsTable,
             $connection,
             $id,
             $confirmReturn,
-            &$error
+            &$error,
+            &$unpublishedReturn
         ) {
             $connection->execute('SELECT id FROM prescriptions WHERE id = :id FOR UPDATE', ['id' => $id]);
             $current = $prescriptionsTable->find()
@@ -312,6 +367,17 @@ class MedicationsController extends AppController
             if (!$current) {
                 $error = ['Không tìm thấy đơn thuốc.', 404];
                 return null;
+            }
+            $published = $connection->execute(
+                'SELECT id FROM medical_records WHERE id = :id AND is_published IS TRUE FOR SHARE',
+                ['id' => $current->medical_record_id]
+            )->fetch('assoc');
+            if (!$published) {
+                if ($current->dispensing_status !== 'dispensed' || !$confirmReturn) {
+                    $error = ['Không thể hủy đơn chưa được công bố.', 409];
+                    return null;
+                }
+                $unpublishedReturn = true;
             }
             if ($current->dispensing_status === 'cancelled') {
                 $error = ['Đơn thuốc đã được hủy trước đó.', 409];
@@ -347,7 +413,12 @@ class MedicationsController extends AppController
                         return null;
                     }
                     if ((float)$medication->stock_quantity + $quantity > 999999999.999) {
-                        $error = ['Số lượng hoàn kho vượt quá giới hạn tồn kho của ' . $medication->name . '.', 409];
+                        $error = [
+                            $unpublishedReturn
+                                ? 'Số lượng hoàn kho vượt quá giới hạn tồn kho.'
+                                : 'Số lượng hoàn kho vượt quá giới hạn tồn kho của ' . $medication->name . '.',
+                            409,
+                        ];
                         return null;
                     }
                     $locked[$medicationId] = $medication;
@@ -383,6 +454,9 @@ class MedicationsController extends AppController
             return $this->respondError('Không thể hủy đơn thuốc.', 500);
         }
 
+        if ($unpublishedReturn) {
+            return $this->respond(['message' => 'Đã hủy đơn thuốc và ghi nhận hoàn kho.']);
+        }
         return $this->respond(['prescription' => $prescription, 'message' => 'Đã hủy đơn thuốc và ghi nhận hoàn kho (nếu có).']);
     }
 
@@ -503,5 +577,24 @@ class MedicationsController extends AppController
     private function formatQuantity(float $quantity): string
     {
         return rtrim(rtrim(number_format($quantity, 3, '.', ''), '0'), '.');
+    }
+    
+    private function prescriptionContainments(): array
+    {
+        $contain = [
+            'PrescriptionItems.Medications',
+            'MedicalRecords.Doctors.DoctorProfiles',
+            'MedicalRecords.Appointments.Patients.PatientAllergies',
+            'MedicalRecords.Appointments.Specialties',
+        ];
+
+        $connection = $this->fetchTable('MedicalRecords')->getConnection();
+        $tables = $connection->getSchemaCollection()->listTables();
+
+        if (in_array('encounters', $tables, true)) {
+            $contain[] = 'MedicalRecords.Encounters.Patients.PatientAllergies';
+        }
+
+        return $contain;
     }
 }

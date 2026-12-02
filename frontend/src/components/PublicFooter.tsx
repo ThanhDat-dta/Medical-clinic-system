@@ -1,4 +1,6 @@
 import { MapPin, Phone } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../services/api";
 
 const COLUMNS = [
   {
@@ -16,6 +18,17 @@ const COLUMNS = [
 ];
 
 export default function PublicFooter() {
+  const { data } = useQuery({
+    queryKey: ["public", "clinic-info"],
+    queryFn: async () =>
+      (await api.get<{
+        clinic_info: {
+          clinic_address: string | null;
+          clinic_phone: string | null;
+        };
+      }>("/clinic-info")).data.clinic_info,
+    staleTime: 30_000,
+  });
   return (
     <footer id="contact" className="bg-darkbg text-gray-300">
       <div className="max-w-7xl mx-auto px-4 lg:px-8 py-14 grid grid-cols-2 md:grid-cols-5 gap-8">
@@ -49,12 +62,16 @@ export default function PublicFooter() {
         <div className="max-w-7xl mx-auto px-4 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
           <p>© 2026 Phòng Khám Master. Bảo lưu mọi quyền.</p>
           <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5" /> 123 Nguyễn Huệ, Quận 1, TP.HCM
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Phone className="w-3.5 h-3.5" /> 1900 123 456
-            </span>
+            {data?.clinic_address && (
+              <span className="flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5" /> {data.clinic_address}
+              </span>
+            )}
+            {data?.clinic_phone && (
+              <span className="flex items-center gap-1.5">
+                <Phone className="w-3.5 h-3.5" /> {data.clinic_phone}
+              </span>
+            )}
           </div>
         </div>
       </div>

@@ -14,6 +14,7 @@ class AppointmentsTable extends Table
         $this->setTable("appointments");
         $this->belongsTo("Patients");
         $this->belongsTo("Doctors");
+        $this->belongsTo("DoctorSchedules");
         $this->belongsTo("Specialties");
         $this->hasOne("MedicalRecords");
     }

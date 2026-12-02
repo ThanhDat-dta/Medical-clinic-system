@@ -2,17 +2,19 @@ import { NavLink, Outlet, useNavigate, useLocation, Navigate } from "react-route
 import { format } from "date-fns";
 import { vi } from "date-fns/locale";
 import {
-  LayoutGrid, Users, CalendarClock, CalendarDays, Pill, Newspaper, ShieldCheck, Settings,
-  LogOut, MessageSquareText, BarChart3, Bot,
+  LayoutGrid, Users, CalendarClock, CalendarDays, CalendarRange, Pill, Newspaper, ShieldCheck, Settings,
+  LogOut, MessageSquareText, BarChart3, Bot, UserRound,
 } from "lucide-react";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
 import NotificationBell from "../components/NotificationBell";
 
 const NAV = [
   { to: "/admin", label: "Tổng quan", icon: LayoutGrid, end: true },
   { to: "/admin/doctors", label: "Quản lý bác sĩ", icon: Users },
   { to: "/admin/schedule-requests", label: "Xác nhận ca làm việc", icon: CalendarClock },
+  { to: "/admin/schedules", label: "Khung giờ bác sĩ", icon: CalendarRange },
   { to: "/admin/appointments", label: "Quản lý lịch hẹn", icon: CalendarDays },
+  { to: "/admin/patients", label: "Quản lý bệnh nhân", icon: UserRound },
   { to: "/admin/reports", label: "Báo cáo", icon: BarChart3 },
   { to: "/admin/chat-knowledge", label: "Dữ liệu chatbot AI", icon: Bot },
   { to: "/admin/medications", label: "Quản lý thuốc", icon: Pill },
@@ -29,7 +31,7 @@ export default function AdminLayout() {
 
   const currentNav = NAV.find((n) => (n.end ? location.pathname === n.to : location.pathname.startsWith(n.to)));
   const visibleNav = user?.role === "receptionist"
-    ? NAV.filter((item) => item.to === "/admin/appointments" || item.to === "/admin/medications")
+    ? NAV.filter((item) => item.to === "/admin/appointments" || item.to === "/admin/patients" || item.to === "/admin/medications")
     : user?.role === "admin"
       ? NAV
       : NAV.filter((item) => item.to !== "/admin/reports" && item.to !== "/admin/reviews" && item.to !== "/admin/chat-knowledge");

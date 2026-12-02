@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "networks": {
+    "browser": { "internal": true, "ipv6": false, "members": ["runner", "frontend"] },
+    "web": { "internal": true, "ipv6": false, "members": ["frontend", "api"] },
+    "database": { "internal": true, "ipv6": false, "members": ["api", "postgres"] }
+  },
+  "services": {
+    "runner": { "publishedPorts": false, "privileged": false, "dockerSocket": false, "dbCredentials": false, "databaseClient": false, "onlyFrontendHttp": true },
+    "frontend": { "publishedPorts": false, "privileged": false, "dockerSocket": false },
+    "api": { "publishedPorts": false, "privileged": false, "dockerSocket": false, "seedHttpEndpoint": false },
+    "postgres": { "publishedPorts": false, "privileged": false, "dockerSocket": false, "database": "NEW_OPERATOR_APPROVED_DATABASE" }
+  }
+}

@@ -100,6 +100,9 @@ final class Phase3IdentityEndpoint
             'status' => ($readiness['status'] ?? null) === 'READY'
                 ? 'READY'
                 : 'NOT_READY',
+            'system_identifier' => (string)(
+                $identity['system_identifier'] ?? ''
+            ),
             'database_name' => (string)($identity['database_name'] ?? ''),
             'database_oid' => (string)($identity['database_oid'] ?? ''),
             'server_address' => (string)($identity['server_address'] ?? ''),

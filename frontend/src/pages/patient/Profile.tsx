@@ -1,6 +1,6 @@
-import { useRef, useState, useMemo, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { format, formatDistanceToNowStrict, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
 import type { LucideIcon } from "lucide-react";
@@ -11,14 +11,17 @@ import {
   Plus, Trash2, CalendarCheck, Stethoscope, Camera,
 } from "lucide-react";
 import { api } from "../../services/api";
-import { useAuth } from "../../hooks/useAuth";
+import { useAuth } from "../../hooks/authContext";
+import { useClinicReviewIdentity } from "../../hooks/useClinicReviewIdentity";
 import PublicNavbar from "../../components/PublicNavbar";
 import ClinicReviewForm from "../../components/ClinicReviewForm";
 import MedicalImagesPanel from "../../components/MedicalImagesPanel";
+import PatientHealthHistory from "./PatientHealthHistory";
 import type {
   PatientProfile, PatientStats, MedicalRecord, Prescription, AppNotification, Appointment,
-  EmergencyContact, PatientAllergy,
+  EmergencyContact, PatientAllergy, IconComponent,
 } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 /**
  * Trang hồ sơ cá nhân bệnh nhân. Toàn bộ số liệu lấy thật từ database:
@@ -33,11 +36,12 @@ import type {
  * này để ở dạng giao diện tĩnh, có ghi chú "Sắp ra mắt" thay vì giả vờ hoạt động.
  */
 
-type Tab = "overview" | "history" | "prescriptions" | "notifications" | "settings";
+type Tab = "overview" | "history" | "health" | "prescriptions" | "notifications" | "settings";
 
-const TABS: { key: Tab; label: string; icon: any }[] = [
+const TABS: { key: Tab; label: string; icon: IconComponent }[] = [
   { key: "overview", label: "Tổng quan", icon: Activity },
   { key: "history", label: "Lịch sử khám", icon: FileText },
+  { key: "health", label: "Tiền sử & dị ứng", icon: HeartPulse },
   { key: "prescriptions", label: "Đơn thuốc", icon: Pill },
   { key: "notifications", label: "Thông báo", icon: Bell },
   { key: "settings", label: "Cài đặt", icon: Settings },
@@ -47,9 +51,14 @@ const GENDER_LABEL: Record<string, string> = { male: "Nam", female: "Nữ", othe
 
 export default function ProfilePage() {
   const { logout } = useAuth();
+  const patientUserId = useClinicReviewIdentity();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(() => {
+    const requestedTab = searchParams.get("tab");
+    return TABS.some(({ key }) => key === requestedTab) ? requestedTab as Tab : "overview";
+  });
   const [editOpen, setEditOpen] = useState(false);
   const [detailRecordId, setDetailRecordId] = useState<number | null>(null);
   const [reviewAppointmentId, setReviewAppointmentId] = useState<number | null>(null);
@@ -75,10 +84,10 @@ export default function ProfilePage() {
   });
 
   const { data: reviewEligibleAppointments } = useQuery({
-    queryKey: ["clinic-reviews", "eligible"],
-    queryFn: async () =>
-      (await api.get<{ appointments: Appointment[] }>("/reviews/eligible")).data.appointments,
-    enabled: tab === "overview",
+    queryKey: ["clinic-reviews", "eligible", patientUserId],
+    queryFn: async ({ signal }) =>
+      (await api.get<{ appointments: Appointment[] }>("/reviews/eligible", { signal })).data.appointments,
+    enabled: tab === "overview" && patientUserId !== null,
   });
 
   const { data: prescriptions } = useQuery({
@@ -103,7 +112,7 @@ export default function ProfilePage() {
       setNotificationError(null);
       queryClient.invalidateQueries({ queryKey: ["notifications", "mine"] });
     },
-    onError: (error: any) => setNotificationError(error?.response?.data?.error ?? "Không thể cập nhật thông báo. Vui lòng thử lại."),
+    onError: (error: unknown) => setNotificationError(getApiErrorMessage(error, "Không thể cập nhật thông báo. Vui lòng thử lại.")),
   });
   const markReadMutation = useMutation({
     mutationFn: async (notificationId: number) => api.patch(`/notifications/${notificationId}/read`),
@@ -111,7 +120,7 @@ export default function ProfilePage() {
       setNotificationError(null);
       queryClient.invalidateQueries({ queryKey: ["notifications", "mine"] });
     },
-    onError: (error: any) => setNotificationError(error?.response?.data?.error ?? "Không thể cập nhật thông báo. Vui lòng thử lại."),
+    onError: (error: unknown) => setNotificationError(getApiErrorMessage(error, "Không thể cập nhật thông báo. Vui lòng thử lại.")),
   });
   const uploadAvatarMutation = useMutation({
     mutationFn: async (file: File) => {
@@ -125,7 +134,7 @@ export default function ProfilePage() {
       setAvatarError(null);
       await queryClient.invalidateQueries({ queryKey: ["patients", "me"] });
     },
-    onError: (error: any) => setAvatarError(error?.response?.data?.error ?? "Không thể cập nhật ảnh đại diện. Vui lòng thử lại."),
+    onError: (error: unknown) => setAvatarError(getApiErrorMessage(error, "Không thể cập nhật ảnh đại diện. Vui lòng thử lại.")),
   });
 
   const patient = me?.patient;
@@ -294,6 +303,7 @@ export default function ProfilePage() {
               <HistoryTab records={records} onOpenRecord={(id) => setDetailRecordId(id)} />
             </div>
           )}
+          {tab === "health" && <PatientHealthHistory />}
           {tab === "prescriptions" && <PrescriptionsTab prescriptions={prescriptions} />}
           {tab === "notifications" && (
             <NotificationsTab
@@ -358,7 +368,7 @@ export default function ProfilePage() {
   );
 }
 
-function HealthRow({ icon: Icon, color, label, value }: { icon: any; color: string; label: string; value: string }) {
+function HealthRow({ icon: Icon, color, label, value }: { icon: IconComponent; color: string; label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <span className="flex items-center gap-2 text-gray-500">
@@ -844,7 +854,7 @@ function SettingsTab({ patient, onEdit }: { patient?: PatientProfile; onEdit: ()
       setCurrentPw("");
       setNewPw("");
     },
-    onError: (err: any) => setPwMsg({ type: "error", text: err?.response?.data?.error ?? "Đổi mật khẩu thất bại." }),
+    onError: (err: unknown) => setPwMsg({ type: "error", text: getApiErrorMessage(err, "Đổi mật khẩu thất bại.") }),
   });
 
   return (
@@ -968,7 +978,7 @@ function EditProfileModal({
   const saveMutation = useMutation({
     mutationFn: async () => api.patch("/patients/me", form),
     onSuccess: onSaved,
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Lưu thất bại, vui lòng thử lại."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Lưu thất bại, vui lòng thử lại.")),
   });
 
   const allergyMutation = useMutation({
@@ -995,7 +1005,7 @@ function EditProfileModal({
       await queryClient.invalidateQueries({ queryKey: ["patients", "me"] });
       onUpdated();
     },
-    onError: (err: any) => setListError(err?.response?.data?.error ?? "Không lưu được dị ứng."),
+    onError: (err: unknown) => setListError(getApiErrorMessage(err, "Không lưu được dị ứng.")),
   });
 
   const deleteAllergyMutation = useMutation({
@@ -1006,7 +1016,7 @@ function EditProfileModal({
       await queryClient.invalidateQueries({ queryKey: ["patients", "me"] });
       onUpdated();
     },
-    onError: (err: any) => setListError(err?.response?.data?.error ?? "Không xóa được dị ứng."),
+    onError: (err: unknown) => setListError(getApiErrorMessage(err, "Không xóa được dị ứng.")),
   });
 
   const emergencyContactMutation = useMutation({
@@ -1035,7 +1045,7 @@ function EditProfileModal({
       await queryClient.invalidateQueries({ queryKey: ["patients", "me"] });
       onUpdated();
     },
-    onError: (err: any) => setListError(err?.response?.data?.error ?? "Không lưu được người liên hệ."),
+    onError: (err: unknown) => setListError(getApiErrorMessage(err, "Không lưu được người liên hệ.")),
   });
 
   const deleteEmergencyContactMutation = useMutation({
@@ -1046,7 +1056,7 @@ function EditProfileModal({
       await queryClient.invalidateQueries({ queryKey: ["patients", "me"] });
       onUpdated();
     },
-    onError: (err: any) => setListError(err?.response?.data?.error ?? "Không xóa được người liên hệ."),
+    onError: (err: unknown) => setListError(getApiErrorMessage(err, "Không xóa được người liên hệ.")),
   });
 
   function updateAllergy(index: number, values: Partial<PatientAllergy>) {
@@ -1065,6 +1075,33 @@ function EditProfileModal({
     } else {
       setEmergencyContacts((items) => items.filter((_, itemIndex) => itemIndex !== index));
     }
+  }
+
+  function saveProfile() {
+    setError(null);
+    if (!form.full_name.trim() || form.full_name.trim().length > 150) {
+      setError("Họ tên là bắt buộc và không quá 150 ký tự.");
+      return;
+    }
+    if (form.phone && !/^0[0-9]{9,10}$/.test(form.phone.trim())) {
+      setError("Số điện thoại không hợp lệ.");
+      return;
+    }
+    if (form.date_of_birth && form.date_of_birth > new Date().toISOString().slice(0, 10)) {
+      setError("Ngày sinh không thể ở trong tương lai.");
+      return;
+    }
+    for (const [label, value] of [["Cân nặng", form.weight_kg], ["Chiều cao", form.height_cm]] as const) {
+      if (value !== "" && (!Number.isFinite(Number(value)) || Number(value) <= 0 || Number(value) > 999.99)) {
+        setError(`${label} phải là số lớn hơn 0 và không quá 999,99.`);
+        return;
+      }
+    }
+    if (form.address.length > 255) {
+      setError("Địa chỉ không được vượt quá 255 ký tự.");
+      return;
+    }
+    saveMutation.mutate();
   }
 
   return (
@@ -1136,22 +1173,32 @@ function EditProfileModal({
             <div className="space-y-2">
               {allergies.map((allergy, index) => (
                 <div key={allergy.id || `new-allergy-${index}`} className="grid sm:grid-cols-[1fr_1fr_130px_auto] gap-2 items-center">
+                  {allergy.id && (
+                    <p className="text-xs text-gray-500 sm:col-span-4">
+                      {allergy.verification_status === "verified" ? "Đã bác sĩ xác minh" : "Chưa xác minh"}
+                      {allergy.source === "patient_reported" ? " · Bệnh nhân tự khai" : allergy.source === "legacy_record" ? " · Hồ sơ cũ" : ""}
+                    </p>
+                  )}
                   <input
                     value={allergy.allergen}
                     onChange={(e) => updateAllergy(index, { allergen: e.target.value })}
                     placeholder="Tên dị ứng"
                     maxLength={255}
+                    disabled={Boolean(allergy.id && (allergy.source !== "patient_reported" || allergy.verification_status === "verified"))}
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
                   <input
                     value={allergy.reaction ?? ""}
                     onChange={(e) => updateAllergy(index, { reaction: e.target.value })}
                     placeholder="Phản ứng (không bắt buộc)"
+                    maxLength={255}
+                    disabled={Boolean(allergy.id && (allergy.source !== "patient_reported" || allergy.verification_status === "verified"))}
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
                   <select
                     value={allergy.severity ?? ""}
                     onChange={(e) => updateAllergy(index, { severity: (e.target.value || undefined) as PatientAllergy["severity"] })}
+                    disabled={Boolean(allergy.id && (allergy.source !== "patient_reported" || allergy.verification_status === "verified"))}
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   >
                     <option value="">Mức độ</option>
@@ -1159,7 +1206,9 @@ function EditProfileModal({
                     <option value="moderate">Trung bình</option>
                     <option value="severe">Nặng</option>
                   </select>
-                  {allergy.id ? (
+                  {allergy.id && (allergy.source !== "patient_reported" || allergy.verification_status === "verified") ? (
+                    <span className="text-xs text-gray-400">Chỉ bác sĩ cập nhật</span>
+                  ) : allergy.id ? (
                     <div className="flex gap-1">
                       <button
                         type="button"
@@ -1291,7 +1340,7 @@ function EditProfileModal({
             Huỷ
           </button>
           <button
-            onClick={() => saveMutation.mutate()}
+            onClick={saveProfile}
             disabled={saveMutation.isPending}
             className="px-4 py-2.5 rounded-lg bg-primary text-white text-sm font-medium flex items-center gap-2 disabled:opacity-60"
           >

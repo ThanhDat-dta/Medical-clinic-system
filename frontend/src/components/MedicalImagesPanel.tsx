@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, FileText, Loader2, Upload } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
+import { getApiErrorMessage } from "../utils/apiError";
 
 interface MedicalImage {
   id: number;
@@ -60,8 +61,8 @@ export default function MedicalImagesPanel({
       setError(null);
       await queryClient.invalidateQueries({ queryKey: ["medical-images", patientId] });
     },
-    onError: (uploadError: any) =>
-      setError(uploadError?.response?.data?.error ?? "Không thể tải tệp y tế lên. Vui lòng thử lại."),
+    onError: (uploadError: unknown) =>
+      setError(getApiErrorMessage(uploadError, "Không thể tải tệp y tế lên. Vui lòng thử lại.")),
   });
 
   async function openImage(id: number) {
@@ -75,9 +76,9 @@ export default function MedicalImagesPanel({
     try {
       const { data } = await api.get<{ url: string }>(`/medical-images/${id}/url`);
       preview.location.href = data.url;
-    } catch (openError: any) {
+    } catch (openError: unknown) {
       preview.close();
-      setError(openError?.response?.data?.error ?? "Không thể mở tệp y tế.");
+      setError(getApiErrorMessage(openError, "Không thể mở tệp y tế."));
     }
   }
 

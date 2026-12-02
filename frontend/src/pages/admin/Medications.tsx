@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, Plus, X, Loader2, PackagePlus, History, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { api } from "../../services/api";
-import type { Medication, Prescription, StockMovement } from "../../types";
+import type { Medication, StockMovement } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const CATEGORIES = ["Tim mạch", "Tiêu hóa", "Thần kinh", "Kháng sinh", "Nội tiết", "Giảm đau", "Dị ứng", "Vitamin"];
 
@@ -20,16 +21,24 @@ const EMPTY_FORM: MedForm = {
   unit_price: "0", expiry_date: "", low_stock_threshold: "50",
 };
 
-type PendingPrescription = Prescription & {
-  medical_record?: {
-    diagnosis: string;
-    doctor?: { doctor_profile?: { display_name: string } };
-    appointment?: {
-      scheduled_at: string;
-      patient?: { full_name: string; patient_allergies?: { allergen: string }[] };
-      specialty?: { name: string };
-    };
-  };
+type PendingPrescription = {
+  id: number;
+  created_at: string;
+  dispensing_status: "prescribed" | "dispensed" | "cancelled";
+  patient_name: string;
+  doctor_name: string | null;
+  specialty_name: string | null;
+  scheduled_at: string | null;
+  allergy_warnings: string[];
+  prescription_items: {
+    id: number;
+    medication_id: number | null;
+    medication_name: string;
+    dosage: string | null;
+    instructions: string | null;
+    total_quantity: number | string | null;
+    medication: { indication: string | null; dispensing_unit: string | null } | null;
+  }[];
 };
 
 const MOVEMENT_LABEL: Record<string, string> = {
@@ -138,7 +147,7 @@ export default function AdminManageMedications() {
       setForm(EMPTY_FORM);
       setError(null);
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Lưu thất bại."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Lưu thất bại.")),
   });
 
   const receiveMutation = useMutation({
@@ -157,7 +166,7 @@ export default function AdminManageMedications() {
       setReceiveReason("");
       setStockError(null);
     },
-    onError: (err: any) => setStockError(err?.response?.data?.error ?? "Không thể nhập kho."),
+    onError: (err: unknown) => setStockError(getApiErrorMessage(err, "Không thể nhập kho.")),
   });
 
   const dispenseMutation = useMutation({
@@ -241,30 +250,23 @@ export default function AdminManageMedications() {
 
       {section === "dispensing" ? (
         <div className="space-y-3">
-          {dispenseMutation.isError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{(dispenseMutation.error as any)?.response?.data?.error ?? "Không thể phát thuốc."}</p>}
-          {cancelPrescriptionMutation.isError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{(cancelPrescriptionMutation.error as any)?.response?.data?.error ?? "Không thể hủy đơn thuốc."}</p>}
+          {dispenseMutation.isError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{getApiErrorMessage(dispenseMutation.error, "Không thể phát thuốc.")}</p>}
+          {cancelPrescriptionMutation.isError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{getApiErrorMessage(cancelPrescriptionMutation.error, "Không thể hủy đơn thuốc.")}</p>}
           {prescriptionsLoading && <p className="py-10 text-center text-sm text-gray-500">Đang tải đơn chờ phát...</p>}
           {prescriptionsFailed && <p role="alert" className="py-10 text-center text-sm text-danger">Không thể tải danh sách đơn chờ phát.</p>}
           {!prescriptionsLoading && !prescriptionsFailed && pendingPrescriptions?.map((prescription) => {
-            const appointment = prescription.medical_record?.appointment;
-            const allergies = appointment?.patient?.patient_allergies ?? [];
-            const matchedWarnings = (prescription.prescription_items ?? []).flatMap((item) => {
-              const med = item.medication;
-              if (!med) return [];
-              const names = `${med.name} ${med.generic_name ?? ""} ${med.description ?? ""}`.toLocaleLowerCase("vi");
-              return allergies
-                .filter((allergy) => allergy.allergen && names.includes(allergy.allergen.toLocaleLowerCase("vi")))
-                .map((allergy) => `${med.name} có thể liên quan đến dị ứng "${allergy.allergen}".`);
-            });
+            const matchedWarnings = prescription.allergy_warnings.map(
+              (name) => `${name} có thể liên quan đến dị ứng đã ghi nhận.`,
+            );
             return (
               <article key={prescription.id} className="rounded-2xl border border-gray-100 bg-white p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
-                    <p className="font-semibold text-gray-900">Đơn #{prescription.id} · {appointment?.patient?.full_name ?? "Bệnh nhân"}</p>
+                    <p className="font-semibold text-gray-900">Đơn #{prescription.id} · {prescription.patient_name}</p>
                     <p className="mt-1 text-xs text-gray-500">
-                      {prescription.medical_record?.doctor?.doctor_profile?.display_name ?? "Bác sĩ"}
-                      {appointment?.specialty?.name ? ` · ${appointment.specialty.name}` : ""}
-                      {appointment?.scheduled_at ? ` · ${new Date(appointment.scheduled_at).toLocaleDateString("vi-VN")}` : ""}
+                      {prescription.doctor_name ?? "Bác sĩ"}
+                      {prescription.specialty_name ? ` · ${prescription.specialty_name}` : ""}
+                      {prescription.scheduled_at ? ` · ${new Date(prescription.scheduled_at).toLocaleDateString("vi-VN")}` : ""}
                     </p>
                   </div>
                   <div className="flex gap-2">
@@ -321,7 +323,7 @@ export default function AdminManageMedications() {
         </div>
       ) : section === "history" ? (
         <div className="space-y-3">
-          {cancelPrescriptionMutation.isError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{(cancelPrescriptionMutation.error as any)?.response?.data?.error ?? "Không thể hủy đơn thuốc."}</p>}
+          {cancelPrescriptionMutation.isError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{getApiErrorMessage(cancelPrescriptionMutation.error, "Không thể hủy đơn thuốc.")}</p>}
           {historyLoading && <p className="py-10 text-center text-sm text-gray-500">Đang tải lịch sử đơn thuốc...</p>}
           {!historyLoading && prescriptionHistory?.map((prescription) => {
             const canReturn = prescription.dispensing_status === "dispensed";
@@ -330,10 +332,10 @@ export default function AdminManageMedications() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <p className="font-semibold text-gray-900">
-                      Đơn #{prescription.id} · {prescription.medical_record?.appointment?.patient?.full_name ?? "Bệnh nhân"}
+                      Đơn #{prescription.id} · {prescription.patient_name}
                     </p>
                     <p className="mt-1 text-xs text-gray-500">
-                      {prescription.medical_record?.doctor?.doctor_profile?.display_name ?? "Bác sĩ"}
+                      {prescription.doctor_name ?? "Bác sĩ"}
                       {prescription.created_at ? ` · Kê ngày ${new Date(prescription.created_at).toLocaleDateString("vi-VN")}` : ""}
                     </p>
                   </div>
@@ -422,8 +424,12 @@ export default function AdminManageMedications() {
                   <td className="px-4 py-3">
                     {m.category && <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">{m.category}</span>}
                   </td>
-                  <td className={`px-4 py-3 font-medium ${numericValue(m.stock_quantity) <= numericValue(m.low_stock_threshold) ? "text-amber-600" : "text-gray-700"}`}>
-                    {formatNumber(m.stock_quantity)} {m.dispensing_unit ?? "viên"}
+                  <td className={`px-4 py-3 font-medium ${numericValue(m.stock_quantity) <= numericValue(m.low_stock_threshold) ? "text-amber-600" : "text-gray-700"}`}>                  
+                    <>
+  <span>{formatNumber(m.stock_quantity)}</span>
+  {" "}
+  <span>{"viên"}</span>
+</>
                     <span className="mt-1 block text-xs font-normal text-gray-400">
                       1 {m.package_name ?? "đơn vị nhập"} = {formatNumber(m.units_per_package ?? 1)} {m.dispensing_unit ?? "đơn vị"}
                     </span>

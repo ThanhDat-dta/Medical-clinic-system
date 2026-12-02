@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+.git
+vendor
+logs
+tmp
+storage/private
+*.log

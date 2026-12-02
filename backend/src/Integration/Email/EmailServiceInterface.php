@@ -11,11 +11,13 @@ interface EmailServiceInterface
 {
     public function sendVerificationEmail(string $toEmail, string $code): bool;
 
-    public function sendAppointmentConfirmation(string $toEmail, array $appointment): bool;
+    public function sendAppointmentConfirmation(string $toEmail, array $appointment, ?string $eventId = null): bool;
 
-    public function sendAppointmentCancellation(string $toEmail, array $appointment): bool;
+    public function sendAppointmentCancellation(string $toEmail, array $appointment, ?string $eventId = null): bool;
 
-    public function sendAppointmentReminder(string $toEmail, array $appointment): bool;
+    public function sendAppointmentRescheduled(string $toEmail, array $appointment, ?string $eventId = null): bool;
+
+    public function sendAppointmentReminder(string $toEmail, array $appointment, ?string $eventId = null): bool;
 
     public function sendResultReadyNotice(string $toEmail, array $appointment): bool;
 }

@@ -36,7 +36,6 @@ class QueueWorkerCommand extends Command
         $maxRuns = max(0, (int)$args->getOption('max-runs'));
 
         $service = new QueueService();
-        $service->ensureSchema();
 
         $runs = 0;
         while (true) {

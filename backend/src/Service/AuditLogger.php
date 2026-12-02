@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use Cake\Database\Connection;
 use Cake\ORM\Locator\LocatorAwareTrait;
 
 /**
@@ -14,15 +15,40 @@ class AuditLogger
 {
     use LocatorAwareTrait;
 
-    public function log(int $userId, string $action, ?string $entityType = null, ?int $entityId = null, array $metadata = []): void
+    public function forTransaction(Connection $connection): TransactionalAuditWriter
     {
+        return new TransactionalAuditWriter($this->getTableLocator()->get('AuditLogs'), $connection);
+    }
+
+    public function log(
+        int $userId,
+        string $action,
+        ?string $entityType = null,
+        ?int $entityId = null,
+        array $metadata = [],
+        ?string $ipAddress = null
+    ): void
+    {
+        $this->save($userId, $action, $entityType, $entityId, $metadata, $ipAddress);
+    }
+
+    private function save(
+        int $userId,
+        string $action,
+        ?string $entityType,
+        ?int $entityId,
+        array $metadata,
+        ?string $ipAddress,
+        array $options = []
+    ): void {
         $table = $this->getTableLocator()->get('AuditLogs');
-        $table->save($table->newEntity([
+        $table->saveOrFail($table->newEntity([
             'user_id' => $userId,
             'action' => $action,
             'entity_type' => $entityType,
             'entity_id' => $entityId,
             'metadata' => $metadata,
-        ]));
+            'ip_address' => $ipAddress,
+        ]), $options);
     }
 }

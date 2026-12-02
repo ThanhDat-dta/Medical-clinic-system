@@ -1,0 +1,104 @@
+\set ON_ERROR_STOP on
+
+\if :{?approved_host_ip}
+\else
+\echo Required psql variable missing: approved_host_ip
+\quit 3
+\endif
+\if :{?approved_port}
+\else
+\echo Required psql variable missing: approved_port
+\quit 3
+\endif
+\if :{?approved_system_identifier}
+\else
+\echo Required psql variable missing: approved_system_identifier
+\quit 3
+\endif
+\if :{?synthetic_database}
+\else
+\echo Required psql variable missing: synthetic_database
+\quit 3
+\endif
+\if :{?provisioning_admin}
+\else
+\echo Required psql variable missing: provisioning_admin
+\quit 3
+\endif
+
+SELECT COALESCE((
+       current_database() = 'postgres'
+   AND current_user = :'provisioning_admin'
+   AND host(inet_server_addr()) = :'approved_host_ip'
+   AND inet_server_port()::text = :'approved_port'
+   AND (SELECT system_identifier::text FROM pg_control_system()) = :'approved_system_identifier'
+   AND :'synthetic_database' ~ '^mcs_txn_test_[a-z0-9_]{3,48}$'
+   AND lower(:'synthetic_database') <> 'clinic_booking'
+) , false) AS phase3_target_approved,
+       COALESCE((
+       NOT EXISTS (
+       SELECT 1 FROM pg_database
+       WHERE datname = :'synthetic_database'
+   )
+   AND NOT EXISTS (
+       SELECT 1 FROM pg_database
+       WHERE datallowconn AND NOT datistemplate AND datname <> current_database()
+   )
+   AND NOT EXISTS (
+       SELECT 1 FROM pg_roles
+       WHERE rolname IN ('schema_owner', 'migration_operator', 'clinic_txn_runtime')
+   )
+) , false) AS phase3_target_is_new,
+   COALESCE((
+       SELECT rolsuper OR rolcreaterole
+       FROM pg_roles
+       WHERE rolname = current_user
+   ), false) AS provisioning_role_creation_allowed,
+   COALESCE((
+       SELECT rolsuper OR rolcreatedb
+       FROM pg_roles
+       WHERE rolname = current_user
+   ), false) AS provisioning_database_creation_allowed
+\gset
+
+\if :phase3_target_approved
+\else
+\echo Target identity or synthetic database name did not match operator approval; no roles or database created.
+\quit 3
+\endif
+\if :phase3_target_is_new
+\else
+\echo Target database, another non-template database, or a required role already exists; no roles or database created.
+\quit 3
+\endif
+\if :provisioning_role_creation_allowed
+\else
+\echo Provisioning principal lacks CREATEROLE; no roles or database created.
+\quit 3
+\endif
+\if :provisioning_database_creation_allowed
+\else
+\echo Provisioning principal lacks CREATEDB; no roles or database created.
+\quit 3
+\endif
+
+BEGIN;
+
+CREATE ROLE schema_owner
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE migration_operator
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE clinic_txn_runtime
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+GRANT schema_owner TO migration_operator;
+GRANT schema_owner TO :"provisioning_admin";
+
+COMMIT;
+
+CREATE DATABASE :"synthetic_database"
+    WITH OWNER = schema_owner
+    TEMPLATE = template0
+    ENCODING = 'UTF8';
+
+REVOKE schema_owner FROM :"provisioning_admin";

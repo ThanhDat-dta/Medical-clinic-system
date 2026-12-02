@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, Loader2, Plus, Send, Trash2, X } from "lucide-react";
 import { api } from "../../services/api";
 import type { Article } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const CATEGORIES = ["Tim mạch", "Thần kinh", "Sức khỏe trẻ em", "Da liễu", "Lối sống lành mạnh", "Dinh dưỡng", "Phòng ngừa bệnh"];
 
@@ -58,13 +59,13 @@ export default function DoctorArticles() {
       setForm(EMPTY_FORM);
       setError(null);
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Không thể gửi bài viết."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Không thể gửi bài viết.")),
   });
 
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => api.delete(`/doctor/articles/${id}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["doctor", "articles"] }),
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Không thể xóa bài viết."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Không thể xóa bài viết.")),
   });
 
   async function uploadImage(file: File): Promise<string> {
@@ -85,8 +86,8 @@ export default function DoctorArticles() {
     try {
       const url = await uploadImage(file);
       setForm((current) => ({ ...current, cover_image_url: url }));
-    } catch (uploadError: any) {
-      setError(uploadError?.response?.data?.error ?? uploadError.message ?? "Tải ảnh bìa thất bại.");
+    } catch (uploadError: unknown) {
+      setError(getApiErrorMessage(uploadError, "Tải ảnh bìa thất bại."));
     } finally {
       setUploadingImages((count) => Math.max(0, count - 1));
     }
@@ -107,8 +108,8 @@ export default function DoctorArticles() {
       if (urls.length) setForm((current) => ({ ...current, content_images: [...current.content_images, ...urls] }));
       const failed = results.find((result) => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
-    } catch (uploadError: any) {
-      setError(uploadError?.response?.data?.error ?? uploadError.message ?? "Tải ảnh minh họa thất bại.");
+    } catch (uploadError: unknown) {
+      setError(getApiErrorMessage(uploadError, "Tải ảnh minh họa thất bại."));
     } finally {
       setUploadingImages((count) => Math.max(0, count - 1));
     }

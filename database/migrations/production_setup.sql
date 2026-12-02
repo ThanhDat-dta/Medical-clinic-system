@@ -1,0 +1,33 @@
+\set ON_ERROR_STOP on
+
+\ir schema.sql
+\ir schema_v2_additions.sql
+\ir schema_v3_patient_profile.sql
+\ir schema_v4_articles.sql
+\ir schema_v5_doctor_portal.sql
+\ir schema_v6_admin_portal.sql
+\ir schema_v7_admin_portal_2.sql
+\ir schema_v7_default_doctor_schedules.sql
+\ir schema_v8_clinic_reviews.sql
+\ir schema_v8_queue_jobs.sql
+\ir schema_v9_article_images.sql
+\ir schema_v10_admin_article_publishing.sql
+\ir schema_v11_medication_inventory.sql
+\ir schema_v12_email_verification_codes.sql
+\ir schema_v13_schedule_status.sql
+\ir schema_v14_appointment_cancellation_requests.sql
+\ir schema_v15_appointment_waitlist.sql
+\ir schema_v16_hybrid_queue.sql
+\ir schema_v8_chat_knowledge.sql
+\ir schema_v17_appointment_idempotency_and_overlap.sql
+\ir schema_v18_auth_refresh_and_booking_outbox.sql
+\ir schema_v19_doctor_schedule_exceptions.sql
+\ir schema_v20_notification_queue_reliability.sql
+\ir schema_v21_notification_delivery_reconciliation.sql
+\ir schema_v22_patient_medical_history_provenance.sql
+\ir schema_v23_reception_operations.sql
+\ir schema_v24_phase3_supplementary_policies.sql
+\ir schema_v25_patient_idempotency_snapshot.sql
+\ir schema_v26_doctor_row_lock_function.sql
+\ir schema_v27_late_arrival_defer_idempotency.sql
+\ir schema_v28_chat_ai_idempotency_reservations.sql

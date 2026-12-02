@@ -1,106 +1,164 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: clinic_postgres
     restart: unless-stopped
-    environment:
-      POSTGRES_DB: clinic_booking
-      POSTGRES_USER: clinic_user
-      POSTGRES_PASSWORD: please-change-this-password
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:?Set DB_DATABASE in backend/.env}
+      POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME in backend/.env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in backend/.env}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./database/setup.sql:/docker-entrypoint-initdb.d/0-setup.sql:ro
-      - ./database/migrations:/docker-entrypoint-initdb.d/migrations:ro
-      - ./database/seeds:/docker-entrypoint-initdb.d/seeds:ro
+      - ./database/migrations:/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - backend
+      - postgres_admin
+    logging: &default-logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   redis:
     image: redis:7-alpine
-    container_name: clinic_redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
-
-  mailpit:
-    image: axllent/mailpit
-    container_name: clinic_mailpit
-    restart: unless-stopped
-    ports:
-      - "8025:8025" # Web UI xem email test
-      - "1025:1025" # SMTP local
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
+    logging: *default-logging
 
   backend:
+    image: medical-clinic-backend:development
     build:
       context: ./backend
-      dockerfile: ../infrastructure/docker/backend.Dockerfile
-    container_name: clinic_backend
+      dockerfile: ../infrastructure/docker/backend.dev.Dockerfile
     restart: unless-stopped
-    depends_on:
-      - postgres
-      - redis
-      - mailpit
+    ports:
+      - "127.0.0.1:8080:80"
     env_file:
       - ./backend/.env
-    volumes:
-      - ./backend:/var/www/html
-      - ./storage:/var/www/html/storage
-    ports:
-      - "8080:80"
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
+      APP_ENV: ${APP_ENV:-development}
+      APP_DEBUG: ${APP_DEBUG:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - edge
+      - backend
+    logging: *default-logging
+
+  queue_worker:
+    image: medical-clinic-backend:development
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/backend.dev.Dockerfile
+    restart: unless-stopped
+    command: ["php", "bin/cake.php", "queue_worker", "--queue=default", "--sleep=5", "--max-runs=0"]
+    working_dir: /var/www/html
+    env_file:
+      - ./backend/.env
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+      - edge
+    logging: *default-logging
+
+  queue_scheduler:
+    image: medical-clinic-backend:development
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/backend.dev.Dockerfile
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - while true; do php bin/cake.php queue_appointment_reminders --hours=24; php bin/cake.php dispatch_appointment_waitlist; sleep 60; done
+    working_dir: /var/www/html
+    env_file:
+      - ./backend/.env
+    environment:
+      DB_HOST: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    logging: *default-logging
+
+  frontend:
+    image: medical-clinic-frontend:development
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/frontend.dev.Dockerfile
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: http://localhost:8080/api
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - edge
+    logging: *default-logging
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    profiles: ["development"]
+    networks:
+      - edge
+      - backend
+    logging: *default-logging
 
   ollama:
     image: ollama/ollama:latest
-    container_name: clinic_ollama
     restart: unless-stopped
     profiles: ["local-ai"]
     volumes:
       - ollama_data:/root/.ollama
+    networks:
+      - backend
+    logging: *default-logging
 
-  queue_worker:
-    build:
-      context: ./backend
-      dockerfile: ../infrastructure/docker/backend.Dockerfile
-    container_name: clinic_queue_worker
-    restart: unless-stopped
-    command: ["php", "/var/www/html/bin/cake.php", "queue_worker", "--queue=default", "--sleep=5", "--max-runs=0"]
-    depends_on:
-      - postgres
-      - redis
-    env_file:
-      - ./backend/.env
-    volumes:
-      - ./backend:/var/www/html
-
-  queue_scheduler:
-    build:
-      context: ./backend
-      dockerfile: ../infrastructure/docker/backend.Dockerfile
-    container_name: clinic_queue_scheduler
-    restart: unless-stopped
-    command: ["sh", "-c", "while true; do php /var/www/html/bin/cake.php queue_appointment_reminders --hours=24; php /var/www/html/bin/cake.php dispatch_appointment_waitlist; sleep 60; done"]
-    depends_on:
-      - postgres
-    env_file:
-      - ./backend/.env
-    volumes:
-      - ./backend:/var/www/html
-
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: ../infrastructure/docker/frontend.Dockerfile
-    container_name: clinic_frontend
-    restart: unless-stopped
-    ports:
-      - "5173:5173"
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-    environment:
-      - VITE_API_BASE_URL=http://localhost:8080/api
+networks:
+  edge:
+  backend:
+    internal: true
+  postgres_admin:
+    driver: bridge
 
 volumes:
   pgdata:
+  redisdata:
   ollama_data:

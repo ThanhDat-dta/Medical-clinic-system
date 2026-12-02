@@ -28,6 +28,7 @@ final class Phase3IdentityEndpointTest extends TestCase
     private function identity(): array
     {
         return [
+            'system_identifier' => '7654321098765432100',
             'database_name' => 'mcs_phase3_test_synthetic01',
             'database_oid' => '12345',
             'server_address' => '127.0.0.1',
@@ -106,6 +107,28 @@ final class Phase3IdentityEndpointTest extends TestCase
         self::assertSame(200, $result['http_status']);
         self::assertSame('READY', $result['body']['status']);
         self::assertSame(str_repeat('c', 64), $result['body']['challenge']);
+        self::assertSame(
+            '7654321098765432100',
+            $result['body']['system_identifier']
+        );
+
+        self::assertSame([
+            'key_id',
+            'timestamp',
+            'environment_id',
+            'instance_id',
+            'challenge',
+            'status',
+            'system_identifier',
+            'database_name',
+            'database_oid',
+            'server_address',
+            'server_port',
+            'schema_name',
+            'schema_oid',
+            'schema_revision',
+            'schema_manifest_sha256',
+        ], array_keys($result['body']));
         self::assertIsString($result['signature']);
 
         self::assertTrue(Phase3IdentityHmac::verifyResponse(
@@ -282,6 +305,7 @@ final class Phase3IdentityEndpointTest extends TestCase
         self::assertSame(503, $result['http_status']);
         self::assertSame('NOT_READY', $result['body']['status']);
         self::assertSame('', $result['body']['database_name']);
+        self::assertSame('', $result['body']['system_identifier']);
         self::assertIsString($result['signature']);
 
         self::assertTrue(Phase3IdentityHmac::verifyResponse(

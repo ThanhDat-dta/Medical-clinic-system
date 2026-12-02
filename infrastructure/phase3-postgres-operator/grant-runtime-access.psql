@@ -1,0 +1,147 @@
+\set ON_ERROR_STOP on
+
+\if :{?synthetic_database}
+\else
+    \echo Required psql variable missing: synthetic_database
+    SELECT 1 / 0 AS missing_synthetic_database;
+\endif
+
+SELECT current_database() = :'synthetic_database'
+   AND current_user = 'schema_owner'
+   AND current_schema() = 'public'
+   AND (SELECT datdba = (SELECT oid FROM pg_roles WHERE rolname = 'schema_owner')
+        FROM pg_database WHERE datname = current_database())
+   AND EXISTS (
+       SELECT 1 FROM pg_roles
+       WHERE rolname = 'clinic_txn_runtime'
+         AND rolcanlogin
+         AND NOT rolinherit
+         AND NOT rolsuper
+         AND NOT rolcreatedb
+         AND NOT rolcreaterole
+         AND NOT rolreplication
+         AND NOT rolbypassrls
+   )
+   AND NOT EXISTS (
+       SELECT 1
+       FROM pg_auth_members membership
+       JOIN pg_roles runtime ON runtime.oid = membership.member
+                                OR runtime.oid = membership.roleid
+       WHERE runtime.rolname = 'clinic_txn_runtime'
+   )
+   AND NOT EXISTS (
+       SELECT 1
+       FROM pg_class relation
+       JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+       JOIN pg_roles runtime ON runtime.oid = relation.relowner
+       WHERE namespace.nspname = 'public'
+         AND runtime.rolname = 'clinic_txn_runtime'
+   )
+   AND NOT EXISTS (
+       SELECT 1
+       FROM pg_namespace namespace
+       JOIN pg_roles runtime ON runtime.oid = namespace.nspowner
+       WHERE namespace.nspname = 'public'
+         AND runtime.rolname = 'clinic_txn_runtime'
+   ) AS phase3_grant_context
+\gset
+
+\if :phase3_grant_context
+\else
+    \echo Target database, owner role, schema, or runtime role is unsafe; no grants applied.
+    SELECT 1 / 0 AS unsafe_grant_context;
+\endif
+
+REVOKE CONNECT ON DATABASE :"synthetic_database" FROM PUBLIC;
+REVOKE TEMPORARY ON DATABASE :"synthetic_database" FROM PUBLIC;
+GRANT CONNECT ON DATABASE :"synthetic_database" TO clinic_txn_runtime;
+GRANT CONNECT ON DATABASE :"synthetic_database" TO migration_operator;
+GRANT USAGE ON SCHEMA public TO clinic_txn_runtime;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
+GRANT SELECT, INSERT ON TABLE
+    users,
+    patients
+TO clinic_txn_runtime;
+
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    clinic_operation_idempotency,
+    appointments,
+    medical_records,
+    check_ins,
+    queue_daily_sequences,
+    queue_entries,
+    encounters
+TO clinic_txn_runtime;
+
+GRANT SELECT, INSERT ON TABLE
+    specialties,
+    doctors,
+    doctor_schedules,
+    appointment_late_arrival_confirmations,
+    audit_logs
+TO clinic_txn_runtime;
+
+GRANT INSERT ON TABLE queue_entry_events TO clinic_txn_runtime;
+
+GRANT SELECT ON TABLE
+    doctor_profiles,
+    doctor_schedule_exceptions,
+    clinic_settings,
+    medical_record_addenda,
+    clinic_txn_test_schema_manifest
+TO clinic_txn_runtime;
+
+-- Chat AI: conversation and message access
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    chat_conversations,
+    ai_usage_quota,
+    chat_request_idempotency,
+    ai_usage_reservations
+TO clinic_txn_runtime;
+
+GRANT SELECT, INSERT ON TABLE
+    chat_messages
+TO clinic_txn_runtime;
+
+-- Chat knowledge: admin CRUD operations
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    chat_knowledge
+TO clinic_txn_runtime;
+
+
+SELECT format(
+           'GRANT USAGE ON SEQUENCE %s TO %I;',
+           pg_get_serial_sequence(
+               format('%I.%I', 'public', table_name),
+               'id'
+           )::regclass,
+           'clinic_txn_runtime'
+       )
+FROM unnest(ARRAY[
+    'users',
+    'patients',
+    'specialties',
+    'doctors',
+    'doctor_schedules',
+    'appointments',
+    'medical_records',
+    'check_ins',
+    'queue_entries',
+    'encounters',
+    'clinic_operation_idempotency',
+    'appointment_late_arrival_confirmations',
+    'audit_logs',
+    'queue_entry_events',
+    'chat_conversations',
+    'chat_messages',
+    'ai_usage_quota',
+    'chat_request_idempotency',
+    'ai_usage_reservations',
+    'chat_knowledge'
+]::text[]) AS tables(table_name)
+WHERE pg_get_serial_sequence(
+    format('%I.%I', 'public', table_name),
+    'id'
+) IS NOT NULL
+\gexec

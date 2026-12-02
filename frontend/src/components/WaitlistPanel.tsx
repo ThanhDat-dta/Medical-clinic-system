@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, Loader2, X } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
+import { getApiErrorMessage } from "../utils/apiError";
 
 interface WaitlistEntry {
   id: number;
@@ -62,8 +63,8 @@ export default function WaitlistPanel({
       setError(null);
       await queryClient.invalidateQueries({ queryKey: ["waitlist", "mine"] });
     },
-    onError: (requestError: any) =>
-      setError(requestError?.response?.data?.error ?? "Không thể đăng ký hàng chờ."),
+    onError: (requestError: unknown) =>
+      setError(getApiErrorMessage(requestError, "Không thể đăng ký hàng chờ.")),
   });
   const cancelMutation = useMutation({
     mutationFn: async (id: number) => api.delete(`/waitlist/${id}`),
@@ -71,8 +72,8 @@ export default function WaitlistPanel({
       setError(null);
       await queryClient.invalidateQueries({ queryKey: ["waitlist", "mine"] });
     },
-    onError: (requestError: any) =>
-      setError(requestError?.response?.data?.error ?? "Không thể hủy đăng ký hàng chờ."),
+    onError: (requestError: unknown) =>
+      setError(getApiErrorMessage(requestError, "Không thể hủy đăng ký hàng chờ.")),
   });
   const acceptMutation = useMutation({
     mutationFn: async (id: number) =>
@@ -85,8 +86,8 @@ export default function WaitlistPanel({
       ]);
       onAccepted(appointment, notification_warning);
     },
-    onError: async (requestError: any) => {
-      setError(requestError?.response?.data?.error ?? "Không thể nhận khung giờ được mời.");
+    onError: async (requestError: unknown) => {
+      setError(getApiErrorMessage(requestError, "Không thể nhận khung giờ được mời."));
       await queryClient.invalidateQueries({ queryKey: ["waitlist", "mine"] });
     },
   });

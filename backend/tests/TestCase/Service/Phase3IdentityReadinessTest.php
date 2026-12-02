@@ -17,6 +17,7 @@ final class Phase3IdentityReadinessTest extends TestCase
     private function identity(): array
     {
         return [
+            'system_identifier' => '7654321098765432100',
             'database_name' => 'mcs_phase3_test_synthetic01',
             'database_oid' => '12345',
             'server_address' => '127.0.0.1',
@@ -73,6 +74,63 @@ final class Phase3IdentityReadinessTest extends TestCase
             Phase3IdentityReadiness::SCHEMA_MANIFEST_SHA256,
             $result['schema_manifest_sha256']
         );
+    }
+
+    public function testMaximumUnsignedSystemIdentifierIsAccepted(): void
+    {
+        $identity = $this->identity();
+        $identity['system_identifier'] = '18446744073709551615';
+
+        $result = Phase3IdentityReadiness::verify(
+            $this->config(),
+            $this->fakeFetcher([$identity], [$this->stamp()])
+        );
+
+        self::assertSame('READY', $result['status']);
+        self::assertSame(
+            '18446744073709551615',
+            $result['identity']['system_identifier']
+        );
+    }
+
+    public function testInvalidSystemIdentifierIsRejected(): void
+    {
+        foreach ([
+            '0',
+            '07654321098765432100',
+            '18446744073709551616',
+            'not-a-number',
+            '-1',
+        ] as $systemIdentifier) {
+            $identity = $this->identity();
+            $identity['system_identifier'] = $systemIdentifier;
+
+            $result = Phase3IdentityReadiness::verify(
+                $this->config(),
+                $this->fakeFetcher([$identity], [$this->stamp()])
+            );
+
+            self::assertSame('NOT_READY', $result['status']);
+            self::assertSame(
+                'DATABASE_IDENTITY_MISMATCH',
+                $result['reason'],
+                'Invalid system_identifier was accepted: ' . $systemIdentifier
+            );
+        }
+    }
+
+    public function testMissingSystemIdentifierIsRejected(): void
+    {
+        $identity = $this->identity();
+        unset($identity['system_identifier']);
+
+        $result = Phase3IdentityReadiness::verify(
+            $this->config(),
+            $this->fakeFetcher([$identity], [$this->stamp()])
+        );
+
+        self::assertSame('NOT_READY', $result['status']);
+        self::assertSame('DATABASE_IDENTITY_MISMATCH', $result['reason']);
     }
 
     public function testClinicBookingIsRejectedBeforeQuery(): void

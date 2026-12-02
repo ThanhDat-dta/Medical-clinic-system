@@ -7,7 +7,8 @@ use InvalidArgumentException;
 
 final class Phase3IdentityConfig
 {
-    private const DATABASE_PATTERN = '/\Amcs_phase3_test_[a-z0-9_]{3,47}\z/';
+    private const DATABASE_PATTERN =
+        '/\A(?:mcs_phase3_test_[a-z0-9_]{3,47}|mcs_txn_test_v28_20261126)\z/';
 
     /**
      * Validate explicit configuration without reading environment variables

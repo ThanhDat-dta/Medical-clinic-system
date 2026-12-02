@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, Plus, X, Loader2, Eye, Trash2, Check, Undo2 } from "lucide-react";
 import { api } from "../../services/api";
 import type { Article } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const CATEGORIES = ["Tim mạch", "Thần kinh", "Sức khỏe trẻ em", "Da liễu", "Lối sống lành mạnh", "Dinh dưỡng", "Phòng ngừa bệnh"];
 
@@ -53,7 +54,7 @@ export default function AdminManageArticles() {
     mutationFn: async ({ id, action }: { id: number; action: "approve" | "return-to-draft" }) =>
       api.patch(`/admin/articles/${id}/${action}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin", "articles"] }),
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Không thể cập nhật trạng thái bài viết."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Không thể cập nhật trạng thái bài viết.")),
   });
 
   const saveMutation = useMutation({
@@ -73,7 +74,7 @@ export default function AdminManageArticles() {
       setForm(EMPTY_FORM);
       setError(null);
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Lưu thất bại."),
+    onError: (err: unknown) => setError(getApiErrorMessage(err, "Lưu thất bại.")),
   });
 
   const deleteMutation = useMutation({
@@ -102,8 +103,8 @@ export default function AdminManageArticles() {
     try {
       const imageUrl = await uploadArticleImage(file);
       setForm((current) => ({ ...current, cover_image_url: imageUrl }));
-    } catch (uploadError: any) {
-      setError(uploadError?.response?.data?.error ?? uploadError.message ?? "Tải ảnh bìa thất bại.");
+    } catch (uploadError: unknown) {
+      setError(getApiErrorMessage(uploadError, "Tải ảnh bìa thất bại."));
     } finally {
       setUploadingImages((count) => Math.max(0, count - 1));
     }
@@ -131,8 +132,8 @@ export default function AdminManageArticles() {
       }
       const failure = results.find((result) => result.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;
-    } catch (uploadError: any) {
-      setError(uploadError?.response?.data?.error ?? uploadError.message ?? "Tải ảnh minh họa thất bại.");
+    } catch (uploadError: unknown) {
+      setError(getApiErrorMessage(uploadError, "Tải ảnh minh họa thất bại."));
     } finally {
       setUploadingImages((count) => Math.max(0, count - 1));
     }

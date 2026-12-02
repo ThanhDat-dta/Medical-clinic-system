@@ -13,13 +13,11 @@ class ClinicQueueService
 
     private const DEFAULT_EXAM_TIME_MINUTES = 15;
     private const BUFFER_TIME_MINUTES = 2;
-    private const LATE_GRACE_MINUTES = 10;
 
     public function queueForDoctor(int $doctorId, string $date): array
     {
         $dayStart = FrozenTime::parse($date . ' 00:00:00');
         $dayEnd = $dayStart->addDays(1);
-        $this->markMissedAppointmentsLate($doctorId, $dayStart, $dayEnd);
 
         $appointmentsTable = $this->getTableLocator()->get('Appointments');
         $appointments = $appointmentsTable->find()
@@ -108,8 +106,6 @@ class ClinicQueueService
                 'SELECT pg_advisory_xact_lock(1, CAST(:doctor_id AS INTEGER))',
                 ['doctor_id' => $doctorId]
             );
-            $this->markMissedAppointmentsLate($doctorId, $dayStart, $dayEnd);
-
             $currentExam = $appointmentsTable->find()
                 ->where(['doctor_id' => $doctorId, 'status' => 'in_progress'])
                 ->first();
@@ -155,20 +151,6 @@ class ClinicQueueService
             'appointment' => $next,
             'queue' => $this->queueForDoctor($doctorId, $date),
         ];
-    }
-
-    private function markMissedAppointmentsLate(int $doctorId, FrozenTime $dayStart, FrozenTime $dayEnd): void
-    {
-        $this->getTableLocator()->get('Appointments')->updateAll(
-            ['status' => 'late'],
-            [
-                'doctor_id' => $doctorId,
-                'scheduled_at >=' => $dayStart,
-                'scheduled_at <' => $dayEnd,
-                'scheduled_at <=' => FrozenTime::now()->subMinutes(self::LATE_GRACE_MINUTES),
-                'status' => 'confirmed',
-            ]
-        );
     }
 
     private function effectiveServiceTime(int $doctorId, FrozenTime $dayStart, FrozenTime $dayEnd): int

@@ -20,7 +20,7 @@ use Cake\Log\Log;
 class AuthController extends AppController
 {
     protected array $publicActions = [
-        'register', 'login', 'verifyEmail', 'resendEmailVerification', 'requestOtp', 'verifyOtp', 'refresh',
+        'register', 'login', 'verifyEmail', 'resendEmailVerification', 'requestOtp', 'verifyOtp', 'refresh', 'logout',
     ];
 
     public function register()
@@ -136,10 +136,12 @@ class AuthController extends AppController
         $user->last_login_at = FrozenTime::now();
         $usersTable->save($user);
 
-        $token = (new JwtService())->issue((int)$user->id, $user->role);
+        $refreshSession = $this->createRefreshToken((int)$user->id);
+        $token = (new JwtService())->issue((int)$user->id, $user->role, ['sid' => $refreshSession['id']]);
 
         return $this->respond([
             'token' => $token,
+            'refresh_token' => $refreshSession['token'],
             'user' => [
                 'id' => $user->id,
                 'role' => $user->role,
@@ -152,42 +154,107 @@ class AuthController extends AppController
     public function verifyEmail()
     {
         $this->request->allowMethod(['post']);
+
         $email = strtolower(trim((string)$this->request->getData('email')));
         $code = trim((string)$this->request->getData('code'));
+
         $tokensTable = $this->fetchTable('EmailVerificationTokens');
         $usersTable = $this->fetchTable('Users');
-        $user = $usersTable->find()->where(['email' => $email])->first();
 
-        if (!$user || $code === '' || !preg_match('/^\d{6}$/', $code)) {
-            return $this->respondError('Email hoặc mã xác thực không hợp lệ.', 400);
+        $connection = $usersTable->getConnection();
+
+        if (
+            $tokensTable->getConnection() !== $connection
+            || $usersTable->getConnection() !== $connection
+        ) {
+            throw new \RuntimeException('VERIFICATION_CONNECTION_MISMATCH');
         }
 
-        $record = $tokensTable->find()
-            ->where([
-                'user_id' => $user->id,
-                'used_at IS' => null,
-                'expires_at >' => FrozenTime::now(),
-            ])
-            ->order(['id' => 'DESC'])
+        $user = $usersTable->find()
+            ->select(['id'])
+            ->where(['email' => $email])
             ->first();
 
-        if (!$record || $record->attempts >= 5) {
-            return $this->respondError('Mã xác thực không chính xác hoặc đã hết hạn. Hãy gửi lại mã mới.', 400);
+        if (!$user || $code === '' || !preg_match('/^\d{6}$/', $code)) {
+            return $this->respondError(
+                'Mã xác thực không hợp lệ hoặc đã hết hạn.',
+                400
+            );
         }
 
-        $expectedHash = hash_hmac('sha256', $code, (string)Configure::read('Security.salt'));
-        if (!hash_equals($record->token_hash, $expectedHash)) {
-            $record->attempts += 1;
+        $result = $connection->transactional(function () use (
+            $connection,
+            $usersTable,
+            $tokensTable,
+            $user,
+            $email,
+            $code
+        ): string {
+            $lockedUser = $connection->execute(
+                'SELECT id FROM users
+                WHERE id = :id AND email = :email
+                FOR UPDATE',
+                ['id' => $user->id, 'email' => $email]
+            )->fetch('assoc');
+
+            if (!$lockedUser) {
+                return 'invalid';
+            }
+
+            $tokenRow = $connection->execute(
+                'SELECT id FROM email_verification_tokens
+                WHERE user_id = :user_id
+                AND used_at IS NULL
+                AND expires_at > NOW()
+                ORDER BY id DESC
+                LIMIT 1
+                FOR UPDATE',
+                ['user_id' => $user->id]
+            )->fetch('assoc');
+
+            if (!$tokenRow) {
+                return 'invalid';
+            }
+
+            $record = $tokensTable->get($tokenRow['id']);
+
+            if ($record->attempts >= 5) {
+                return 'invalid';
+            }
+
+            $expectedHash = hash_hmac(
+                'sha256',
+                $code,
+                (string)\Cake\Core\Configure::read('Security.salt')
+            );
+
+            if (!hash_equals($record->token_hash, $expectedHash)) {
+                $record->attempts += 1;
+                $tokensTable->saveOrFail($record);
+                return 'invalid';
+            }
+
+            $lockedUserEntity = $usersTable->get($user->id);
+
+            $record->used_at = FrozenTime::now();
             $tokensTable->saveOrFail($record);
-            return $this->respondError('Mã xác thực không chính xác hoặc đã hết hạn.', 400);
+
+            $lockedUserEntity->email_verified_at = FrozenTime::now();
+            $usersTable->saveOrFail($lockedUserEntity);
+
+            return 'success';
+        });
+
+        if ($result !== 'success') {
+            return $this->respondError(
+                'Mã xác thực không hợp lệ hoặc đã hết hạn.',
+                400
+            );
         }
 
-        $record->used_at = FrozenTime::now();
-        $tokensTable->saveOrFail($record);
-        $user->email_verified_at = FrozenTime::now();
-        $usersTable->saveOrFail($user);
-
-        return $this->respond(['message' => 'Xác thực email thành công.']);
+        return $this->respond([
+            'message' => 'Xác thực email thành công.',
+        ]);
     }
 
     public function resendEmailVerification()
@@ -204,7 +271,7 @@ class AuthController extends AppController
             $recentToken = $tokensTable->find()
                 ->where([
                     'user_id' => $user->id,
-                    'created_at >=' => FrozenTime::now()->subMinute(),
+                    'created_at >=' => FrozenTime::now()->subMinutes(1),
                 ])
                 ->first();
             if (!$recentToken) {
@@ -251,41 +318,230 @@ class AuthController extends AppController
     public function verifyOtp()
     {
         $this->request->allowMethod(['post']);
+
         $data = $this->request->getData();
+        $phone = $data['phone'] ?? null;
+        $code = (string)($data['code'] ?? '');
+
         $otpTable = $this->fetchTable('PhoneOtpCodes');
         $usersTable = $this->fetchTable('Users');
 
-        $user = $usersTable->find()->where(['phone' => $data['phone'] ?? null])->first();
+        $connection = $usersTable->getConnection();
+
+        if (
+            $otpTable->getConnection() !== $connection
+            || $usersTable->getConnection() !== $connection
+        ) {
+            throw new \RuntimeException('VERIFICATION_CONNECTION_MISMATCH');
+        }
+
+        $user = $usersTable->find()
+            ->select(['id'])
+            ->where(['phone' => $phone])
+            ->first();
+
         if (!$user) {
             return $this->respondError('Không tìm thấy tài khoản.', 404);
         }
 
-        $otp = $otpTable->find()
-            ->where(['user_id' => $user->id, 'used_at IS' => null, 'expires_at >' => FrozenTime::now()])
-            ->order(['id' => 'DESC'])
-            ->first();
+        $result = $connection->transactional(function () use (
+            $connection,
+            $usersTable,
+            $otpTable,
+            $user,
+            $phone,
+            $code
+        ): string {
+            $lockedUser = $connection->execute(
+                'SELECT id FROM users
+                WHERE id = :id AND phone = :phone
+                FOR UPDATE',
+                ['id' => $user->id, 'phone' => $phone]
+            )->fetch('assoc');
 
-        if (!$otp || $otp->attempts >= 5 || !hash_equals($otp->code_hash, hash('sha256', (string)($data['code'] ?? '')))) {
-            if ($otp) {
-                $otp->attempts += 1;
-                $otpTable->save($otp);
+            if (!$lockedUser) {
+                return 'not_found';
             }
-            return $this->respondError('Mã OTP không chính xác hoặc đã hết hạn.', 400);
+
+            $otpRow = $connection->execute(
+                'SELECT id FROM phone_otp_codes
+                WHERE user_id = :user_id
+                AND used_at IS NULL
+                AND expires_at > NOW()
+                ORDER BY id DESC
+                LIMIT 1
+                FOR UPDATE',
+                ['user_id' => $user->id]
+            )->fetch('assoc');
+
+            if (!$otpRow) {
+                return 'invalid';
+            }
+
+            $otp = $otpTable->get($otpRow['id']);
+
+            if (
+                $otp->attempts >= 5
+                || !hash_equals(
+                    $otp->code_hash,
+                    hash('sha256', $code)
+                )
+            ) {
+                if ($otp->attempts < 5) {
+                    $otp->attempts += 1;
+                    $otpTable->saveOrFail($otp);
+                }
+
+                return 'invalid';
+            }
+
+            $lockedUserEntity = $usersTable->get($user->id);
+
+            $otp->used_at = FrozenTime::now();
+            $otpTable->saveOrFail($otp);
+
+            $lockedUserEntity->phone_verified_at = FrozenTime::now();
+            $usersTable->saveOrFail($lockedUserEntity);
+
+            return 'success';
+        });
+
+        if ($result === 'not_found') {
+            return $this->respondError('Không tìm thấy tài khoản.', 404);
         }
 
-        $otp->used_at = FrozenTime::now();
-        $otpTable->save($otp);
+        if ($result !== 'success') {
+            return $this->respondError(
+                'Mã OTP không chính xác hoặc đã hết hạn.',
+                400
+            );
+        }
 
-        $user->phone_verified_at = FrozenTime::now();
-        $usersTable->save($user);
-
-        return $this->respond(['message' => 'Xác thực số điện thoại thành công.']);
+        return $this->respond([
+            'message' => 'Xác thực số điện thoại thành công.',
+        ]);
     }
 
     public function refresh()
     {
-        // Placeholder: refresh token flow có thể mở rộng sau (refresh token bảng riêng).
-        return $this->respondError('Chưa hỗ trợ refresh token, vui lòng đăng nhập lại khi token hết hạn.', 501);
+        $this->request->allowMethod(['post']);
+        $refreshToken = $this->request->getData('refresh_token');
+        if (!is_string($refreshToken) || strlen($refreshToken) < 32 || strlen($refreshToken) > 128) {
+            return $this->respondError('Refresh token không hợp lệ hoặc đã hết hạn.', 401);
+        }
+
+        $replacementToken = $this->generateRefreshToken();
+        $replacementHash = hash('sha256', $replacementToken);
+        $connection = $this->fetchTable('Users')->getConnection();
+        $session = $connection->transactional(function () use (
+            $connection,
+            $refreshToken,
+            $replacementHash
+        ): ?array {
+            $oldSession = $connection->execute(
+                'SELECT id, user_id FROM auth_refresh_sessions
+                 WHERE token_hash = :token_hash AND revoked_at IS NULL AND expires_at > NOW()
+                 FOR UPDATE',
+                ['token_hash' => hash('sha256', $refreshToken)]
+            )->fetch('assoc');
+            if (!$oldSession) {
+                return null;
+            }
+
+            $user = $this->fetchTable('Users')->find()
+                ->where(['id' => (int)$oldSession['user_id']])
+                ->first();
+            if (!$user || !$user->is_active) {
+                $connection->execute(
+                    'UPDATE auth_refresh_sessions SET revoked_at = NOW() WHERE id = :id',
+                    ['id' => (int)$oldSession['id']]
+                );
+                return null;
+            }
+
+            $newSession = $connection->execute(
+                'UPDATE auth_refresh_sessions
+                 SET token_hash = :token_hash, expires_at = :expires_at
+                 WHERE id = :id
+                 RETURNING id',
+                [
+                    'token_hash' => $replacementHash,
+                    'expires_at' => $this->refreshTokenExpiresAt(),
+                    'id' => (int)$oldSession['id'],
+                ]
+            )->fetch('assoc');
+            $newSessionId = (int)($newSession['id'] ?? 0);
+            if ($newSessionId < 1) {
+                throw new \RuntimeException('Không thể tạo refresh session mới.');
+            }
+
+            return [
+                'id' => (int)$user->id,
+                'role' => (string)$user->role,
+                'email' => $user->email,
+                'phone' => $user->phone,
+                'session_id' => $newSessionId,
+            ];
+        });
+
+        if (!$session) {
+            return $this->respondError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 401);
+        }
+
+        return $this->respond([
+            'token' => (new JwtService())->issue($session['id'], $session['role'], ['sid' => $session['session_id']]),
+            'refresh_token' => $replacementToken,
+            'user' => $session,
+        ]);
+    }
+
+    public function logout()
+    {
+        $this->request->allowMethod(['post']);
+        $refreshToken = $this->request->getData('refresh_token');
+        if (is_string($refreshToken) && strlen($refreshToken) >= 32 && strlen($refreshToken) <= 128) {
+            $this->fetchTable('Users')->getConnection()->execute(
+                'UPDATE auth_refresh_sessions SET revoked_at = NOW()
+                 WHERE token_hash = :token_hash AND revoked_at IS NULL',
+                ['token_hash' => hash('sha256', $refreshToken)]
+            );
+        }
+
+        return $this->respond(['message' => 'Đã đăng xuất.']);
+    }
+
+    private function createRefreshToken(int $userId): array
+    {
+        $token = $this->generateRefreshToken();
+        $session = $this->fetchTable('Users')->getConnection()->execute(
+            'INSERT INTO auth_refresh_sessions (user_id, token_hash, expires_at)
+             VALUES (:user_id, :token_hash, :expires_at)
+             RETURNING id',
+            [
+                'user_id' => $userId,
+                'token_hash' => hash('sha256', $token),
+                'expires_at' => $this->refreshTokenExpiresAt(),
+            ]
+        )->fetch('assoc');
+
+        if (!$session) {
+            throw new \RuntimeException('Không thể tạo refresh session.');
+        }
+
+        return ['token' => $token, 'id' => (int)$session['id']];
+    }
+
+    private function generateRefreshToken(): string
+    {
+        return rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+    }
+
+    private function refreshTokenExpiresAt(): string
+    {
+        return FrozenTime::now()
+            ->addDays(max(1, (int)Configure::read('Jwt.refreshTtlDays', 30)))
+            ->setTimezone('UTC')
+            ->format('Y-m-d H:i:s.uP');
     }
 
     private function issueEmailVerification(int $userId, string $email): void

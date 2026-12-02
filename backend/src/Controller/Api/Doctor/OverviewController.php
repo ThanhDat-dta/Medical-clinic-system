@@ -14,6 +14,7 @@ class OverviewController extends AppController
     {
         parent::beforeFilter($event);
         $this->requireRole(['doctor']);
+        $this->requireActiveDoctor();
     }
 
     public function index()
@@ -82,7 +83,10 @@ class OverviewController extends AppController
             ->toArray();
 
         $recentPatients = $appointmentsTable->find()
-            ->contain(['Patients', 'MedicalRecords'])
+            ->contain([
+                'Patients',
+                'MedicalRecords' => static fn($query) => $query->where(['MedicalRecords.doctor_id' => $doctor->id]),
+            ])
             ->where([
                 'Appointments.doctor_id' => $doctor->id,
                 'Appointments.status' => 'completed',

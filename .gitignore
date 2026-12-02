@@ -1,14 +1,21 @@
 # Backend
 backend/vendor/
 backend/.env
+backend/.env.production
 backend/logs/*.log
 backend/tmp/cache/*
+/backend/.env.before-gemini
 !backend/tmp/cache/.gitkeep
 
 # Frontend
 frontend/node_modules/
 frontend/dist/
 frontend/.env
+
+# Compose / production configuration
+/.env
+/.env.production
+letsencrypt/
 
 # Storage (private medical files - never commit real data)
 storage/private/*
@@ -18,3 +25,20 @@ storage/private/*
 .DS_Store
 .idea/
 .vscode/
+
+# Node dependencies
+**/node_modules/
+
+# PHPUnit temporary cache
+/backend/tmp/phpunit-cache/
+/infrastructure/phase3-postgres-operator/postgres_password.txt
+
+/backups/*.dump
+
+*.bak
+/utput*
+
+*.bak*
+
+/backups/gemini_diagnostics_20261128_120518/
+/docker-compose.yml.backup-before-api-port

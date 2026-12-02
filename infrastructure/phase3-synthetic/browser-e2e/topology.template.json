@@ -1,0 +1,8 @@
+{
+  "networkId": "",
+  "database": { "id": "", "image": "", "ip": "10.77.29.10" },
+  "api": { "id": "", "image": "", "ip": "10.77.29.11" },
+  "existingFrontend": { "id": "", "image": "", "ip": "10.77.29.13" },
+  "uatFrontend": { "id": "", "image": "", "ip": "10.77.29.14" },
+  "runner": { "id": "", "image": "", "ip": "" }
+}

@@ -13,15 +13,16 @@ class MedicalRecordsTable extends Table
         parent::initialize($config);
         $this->setTable("medical_records");
         $this->belongsTo("Appointments");
+        $this->belongsTo("Encounters");
         $this->belongsTo("Doctors");
         $this->hasMany("Prescriptions");
         $this->hasMany("MedicalRecordLabResults", ["className" => "MedicalRecordLabResults"]);
+        $this->hasMany("MedicalRecordAddenda");
     }
 
     public function validationDefault(Validator $validator): Validator
     {
         $validator
-            ->requirePresence("appointment_id", "create")
             ->requirePresence("doctor_id", "create")
             ->allowEmptyString("clinical_notes")
             ->allowEmptyString("diagnosis");

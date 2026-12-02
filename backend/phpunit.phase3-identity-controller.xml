@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<phpunit
+    bootstrap="vendor/autoload.php"
+    colors="true"
+    stopOnFailure="true"
+    stopOnError="true"
+    cacheDirectory="tmp/phpunit-phase3-identity-controller-cache"
+>
+    <testsuites>
+        <testsuite name="Phase 3 identity controller isolated unit tests">
+            <file>tests/TestCase/Controller/Phase3IdentityControllerTest.php</file>
+        </testsuite>
+    </testsuites>
+</phpunit>

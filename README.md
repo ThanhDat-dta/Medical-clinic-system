@@ -24,61 +24,29 @@ database **PostgreSQL 16**, hàng đợi **Redis**, chatbot hỗ trợ **OpenAI 
 ## 2. Cài đặt nhanh bằng Docker (khuyến nghị)
 
 ```bash
-# 1. Sao chép file môi trường
+# 1. Sao chép cấu hình mẫu (chỉ dùng development)
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env
 
-# 2. Chỉnh sửa backend/.env: đặt SECURITY_SALT, JWT_SECRET ngẫu nhiên
-#    (có thể dùng: php -r "echo bin2hex(random_bytes(32));")
-#    SMS_PROVIDER=demo chỉ mô phỏng OTP trong response khi APP_DEBUG=true; không gửi SMS thật.
-#    Khi triển khai thật, SMS_PROVIDER=null sẽ từ chối gửi thay vì báo thành công giả.
+# 2. Thay SECURITY_SALT, JWT_SECRET và DB_PASSWORD bằng giá trị riêng.
+#    Không dùng các giá trị development-only cho production.
 
-# 3. Khởi động toàn bộ stack
-docker compose up -d --build
+# 3. Khởi động stack development (các cổng host chỉ bind vào localhost)
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.dev.yml --profile development up -d --build
 
-# 4. Cài đặt dependency PHP bên trong container (lần đầu)
-docker compose exec backend composer install
-
-# 5. Khi PostgreSQL khởi tạo database lần đầu, database/setup.sql tự tạo schema,
-#    nạp seed.sql và chạy toàn bộ migration theo đúng thứ tự.
-#    Thêm 20 bệnh nhân + 50 appointments mẫu:
-docker compose exec backend php bin/cake.php seed_demo_data
+# 4. (Tùy chọn) tạo thêm dữ liệu demo trong development
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.dev.yml exec backend php bin/cake.php seed_demo_data
 
 # 6. Truy cập
 # Frontend:      http://localhost:5173
-# Backend API:   http://localhost:8080/api/v1
+# Backend API:   http://localhost:8080/api
 # Mailpit (xem email test): http://localhost:8025
+# Readiness:     http://localhost:8080/health
 ```
 
-> `database/setup.sql` chỉ dành cho database mới/volume PostgreSQL trống; Docker
-> chỉ tự chạy file khởi tạo khi tạo data directory lần đầu. Không chạy lại script
-> này trên database đang có dữ liệu.
-> Nếu database cũ được tạo theo hướng dẫn trước đây (chỉ chạy `schema.sql` và
-> `seed.sql`), áp dụng lần lượt các migration bổ sung dưới đây:
->
-> ```bash
-> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U clinic_user -d clinic_booking -f /docker-entrypoint-initdb.d/migrations/schema_v13_schedule_status.sql
-> ```
-> Database hiện có cũng cần migration mới nhất về yêu cầu hủy lịch:
->
-> ```bash
-> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U clinic_user -d clinic_booking -f /docker-entrypoint-initdb.d/migrations/schema_v14_appointment_cancellation_requests.sql
-> ```
-> Bật hàng chờ lịch khám:
->
-> ```bash
-> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U clinic_user -d clinic_booking -f /docker-entrypoint-initdb.d/migrations/schema_v15_appointment_waitlist.sql
-> ```
-> Cập nhật hệ thống giữ chỗ 5 phút, tiếp nhận Walk-in và điều phối hàng đợi:
->
-> ```bash
-> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U clinic_user -d clinic_booking < database/migrations/schema_v16_hybrid_queue.sql
-> ```
-> Bật kho kiến thức RAG cho chatbot AI:
->
-> ```bash
-> docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U clinic_user -d clinic_booking -f /docker-entrypoint-initdb.d/migrations/schema_v8_chat_knowledge.sql
-> ```
+`database/setup.sql` chỉ được Compose development chạy khi tạo một PostgreSQL volume mới;
+nó có seed demo và không được dùng trong production. Không xóa volume để chạy lại setup.
+Xem [hướng dẫn production](./docs/deployment.md) để build, backup, migrate và rollback.
 
 ## 3. Cài đặt thủ công (không dùng Docker)
 
@@ -89,22 +57,16 @@ cd backend
 cp .env.example .env    # rồi chỉnh sửa các giá trị DB_*, SECURITY_SALT, JWT_SECRET
 composer install
 
-# Tạo database PostgreSQL 16 rỗng, sau đó chạy từ thư mục backend:
+# Tạo database PostgreSQL 16 rỗng; chỉ chạy setup/seed trong development:
 psql -v ON_ERROR_STOP=1 -U <user> -d clinic_booking -f ../database/setup.sql
-php bin/cake.php seed_demo_data
+php bin/cake.php seed_demo_data # development only
 
 # Chạy server dev
 bin/cake server -p 8080
 ```
 
-Với database hiện có đã được tạo theo hướng dẫn cũ, chạy migration
-`database/migrations/schema_v13_schedule_status.sql` một lần thay vì chạy lại
-`database/setup.sql`. Chạy thêm `database/migrations/schema_v14_appointment_cancellation_requests.sql`
-để bật quản lý yêu cầu hủy lịch của bác sĩ, sau đó chạy
-`database/migrations/schema_v15_appointment_waitlist.sql` để bật hàng chờ.
-Áp dụng `database/migrations/schema_v16_hybrid_queue.sql` để bật giữ slot online
-trong 5 phút, tiếp nhận Walk-in và trạng thái trễ hẹn.
-Chạy `database/migrations/schema_v8_chat_knowledge.sql` để tạo kho kiến thức RAG cho chatbot.
+Không chạy `database/setup.sql` trên database đã có dữ liệu. Trên production chỉ áp dụng
+migration còn thiếu sau khi backup; xem [hướng dẫn triển khai và khôi phục](./docs/deployment.md).
 Với Docker, service `queue_scheduler` phát lời mời hàng chờ mỗi phút; khi chạy thủ công,
 chạy `php bin/cake.php dispatch_appointment_waitlist` định kỳ.
 
@@ -167,8 +129,8 @@ AI_REQUEST_TIMEOUT_SECONDS=180
 Khởi động stack và tải model một lần:
 
 ```bash
-docker compose --profile local-ai up -d --build
-docker compose exec ollama ollama pull qwen3:4b
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.dev.yml --profile development --profile local-ai up -d --build
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.dev.yml exec ollama ollama pull qwen3:4b
 ```
 
 Nếu backend đã chạy mà mới bật profile, khởi động lại backend để nó nhận được hostname
@@ -183,7 +145,7 @@ nguyên và chi phí vận hành máy chủ. Không mở cổng `11434` ra Inter
 Đặt `AI_PROVIDER=openai`, rồi thêm vào `backend/.env`:
 
 ```dotenv
-OPENAI_API_KEY=sk-xxxxxxxx
+OPENAI_API_KEY=replace-with-your-key
 OPENAI_MODEL=gpt-4o-mini
 ```
 
@@ -209,7 +171,9 @@ medical-clinic-system/
 │   └── seeds/seed.sql
 ├── infrastructure/     # Dockerfile, nginx, supervisor (production)
 ├── storage/private/    # KHÔNG public - metadata hình ảnh y tế nằm ở DB, file thật ở S3
-└── docker-compose.yml
+├── docker-compose.yml       # shared internal services; no host ports
+├── docker-compose.dev.yml   # local development ports and source mounts
+└── docker-compose.prod.yml  # production images and HTTPS reverse proxy
 ```
 
 ## 8. Quy tắc nghiệp vụ quan trọng đã cài đặt
@@ -220,6 +184,12 @@ medical-clinic-system/
   (mặc định 90%) số slot khả dụng.
 - **Đặt lịch trực tuyến**: tuân theo giờ hoạt động, giới hạn lịch trong ngày, trạng thái
   bật/tắt đặt lịch và yêu cầu admin xác nhận trong `clinic_settings`.
+- **Tính nhất quán lịch**: `max_patients_per_day` là giới hạn toàn phòng khám; slot và
+  khoảng thời gian khám được bảo vệ theo bác sĩ/bệnh nhân. Hold lưu trong PostgreSQL,
+  hết hạn sau 5 phút, xác minh chủ sở hữu; booking hỗ trợ `Idempotency-Key` trong 24 giờ.
+- **Quyền dữ liệu y tế**: bệnh nhân chỉ xem hồ sơ đã công bố của mình; bác sĩ chỉ xem
+  hồ sơ do mình phụ trách; admin không được cấp mặc định quyền đọc bệnh án/hình ảnh.
+  Các lần đọc/ghi hồ sơ, ảnh và truy cập hội thoại AI được ghi audit không kèm nội dung.
 - **Yêu cầu hủy của bác sĩ**: được xử lý riêng với lịch mới chờ xác nhận; admin có thể
   duyệt hủy hoặc từ chối yêu cầu.
 - **Chatbot AI**: luôn kèm disclaimer y tế, giới hạn token/tháng/người dùng, lưu lịch sử
@@ -245,10 +215,13 @@ medical-clinic-system/
   không xác nhận SMS đã gửi. Cần tích hợp gateway có phí trước khi vận hành thật.
 - **Kết quả khám**: chỉ hiển thị cho bệnh nhân sau khi bác sĩ "publish" (`is_published`).
 
+Xem [ma trận quyền và quy tắc đặt lịch](./docs/security-and-booking.md) cùng
+[hướng dẫn production](./docs/deployment.md) trước khi triển khai.
+
 ## 9. Bước tiếp theo đề xuất
 
-1. Chạy `composer install` + kiểm thử API bằng Postman/Insomnia.
+1. Chạy PHPUnit trong backend và kiểm thử API bằng Postman/Insomnia.
 2. Bổ sung SSE cho hàng chờ/dashboard realtime.
 3. Cắm SMS Gateway thật (implement `SmsServiceInterface`).
-4. Viết PHPUnit test cho `AppointmentService` và luồng hàng chờ.
+4. Bổ sung kiểm thử tích hợp PostgreSQL chạy song song cho luồng đặt lịch/hàng chờ.
 5. Bổ sung 2FA cho admin/bác sĩ trước khi triển khai production.

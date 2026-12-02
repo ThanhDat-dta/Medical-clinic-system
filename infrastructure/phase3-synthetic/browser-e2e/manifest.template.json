@@ -1,0 +1,30 @@
+{
+  "approval": {
+    "status": "PENDING_OPERATOR_APPROVAL",
+    "approved_by": "",
+    "approved_at": "",
+    "expires_at": ""
+  },
+  "api": {
+    "base_url": "http://10.77.29.11:80",
+    "instance_id": ""
+  },
+  "frontend": {
+    "base_url": "http://10.77.29.14:80",
+    "instance_id": ""
+  },
+  "database": {
+    "name": "mcs_phase3_test_e85634dba7",
+    "host_ip": "10.77.29.10",
+    "port": 5432,
+    "database_oid": "16389",
+    "system_identifier": "7706005511347847202"
+  },
+  "attestations": {
+    "isolated_network": false,
+    "api_db_binding": false,
+    "frontend_api_binding": false,
+    "no_concurrent_writers": false,
+    "runtime_tests_b01_b09_authorized": false
+  }
+}

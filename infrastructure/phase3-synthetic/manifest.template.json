@@ -1,0 +1,20 @@
+{
+  "approval": {
+    "status": "PENDING_OPERATOR_APPROVAL",
+    "approved_by": "<operator name>",
+    "environment_id": "mcs-phase3-synthetic-001",
+    "approved_at": "<ISO-8601 time>",
+    "expires_at": "<ISO-8601 time, short-lived>"
+  },
+  "api": {
+    "base_url": "http://10.77.29.11:80",
+    "instance_id": "<container id of mcs-phase3-api, from docker inspect>"
+  },
+  "database": {
+    "host_ip": "10.77.29.10",
+    "port": "5432",
+    "name": "<mcs_phase3_test_...>",
+    "system_identifier": "<SELECT system_identifier FROM pg_control_system()>",
+    "database_oid": "<SELECT oid FROM pg_database WHERE datname = current_database()>"
+  }
+}

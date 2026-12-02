@@ -18,6 +18,8 @@ class PatientsTable extends Table
         $this->hasMany("PatientMedications", ["className" => "PatientMedications"]);
         $this->hasMany("EmergencyContacts", ["className" => "EmergencyContacts"]);
         $this->hasMany("Appointments");
+        $this->hasMany("CheckIns");
+        $this->hasMany("Encounters");
     }
 
     public function validationDefault(Validator $validator): Validator

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Controller\Api\Admin;
 
 use App\Controller\AppController;
+use App\Service\DoctorEmploymentLock;
 use App\Service\AuditLogger;
 use Cake\Event\EventInterface;
 use Cake\I18n\FrozenTime;
@@ -57,14 +58,38 @@ class DoctorsController extends AppController
 
         $usersTable = $this->fetchTable("Users");
         $doctorsTable = $this->fetchTable("Doctors");
+        $profilesTable = $this->fetchTable("DoctorProfiles");
 
-        $doctor = $usersTable->getConnection()->transactional(function () use ($data, $temporaryPassword, $usersTable, $doctorsTable) {
+        $connection = $usersTable->getConnection();
+
+        if (
+            $doctorsTable->getConnection() !== $connection
+            || $profilesTable->getConnection() !== $connection
+        ) {
+            throw new \LogicException('DOCTOR_CREATE_CONNECTION_MISMATCH');
+        }
+
+        $actorId = $this->currentUserId();
+        $logger = new AuditLogger();
+        $logger->setTableLocator($this->getTableLocator());
+        $audit = $logger->forTransaction($connection);
+
+        $doctor = $connection->transactional(function () use (
+            $data,
+            $temporaryPassword,
+            $usersTable,
+            $doctorsTable,
+            $profilesTable,
+            $connection,
+            $audit,
+            $actorId
+        ) {
             $user = $usersTable->newEntity([
                 "email" => $data["email"] ?? null,
                 "phone" => $data["phone"] ?? null,
                 "password_hash" => password_hash($temporaryPassword, PASSWORD_BCRYPT),
                 "role" => "doctor",
-                "email_verified_at" => new FrozenTime(), // admin tạo thì coi như đã xác thực
+                "email_verified_at" => new FrozenTime(),
                 "is_active" => true,
             ]);
             $usersTable->saveOrFail($user);
@@ -77,7 +102,7 @@ class DoctorsController extends AppController
             ]);
             $doctorsTable->saveOrFail($doctor);
 
-            $this->fetchTable("DoctorProfiles")->save($this->fetchTable("DoctorProfiles")->newEntity([
+            $profile = $profilesTable->newEntity([
                 "doctor_id" => $doctor->id,
                 "display_name" => $data["display_name"],
                 "biography" => $data["biography"] ?? null,
@@ -86,14 +111,17 @@ class DoctorsController extends AppController
                 "hospital_name" => $data["hospital_name"] ?? null,
                 "specialty_tags" => $data["specialty_tags"] ?? null,
                 "default_room" => $data["default_room"] ?? null,
-            ]));
+            ]);
+            $profilesTable->saveOrFail($profile);
 
-            (new AuditLogger())->log(
-                $this->currentUserId(),
+            $audit->log(
+                $connection,
+                $actorId,
                 'create_doctor',
                 'Doctor',
-                $doctor->id,
-                ['display_name' => $data['display_name']]
+                (int)$doctor->id,
+                ['display_name' => $data['display_name']],
+                null
             );
 
             return $doctor;
@@ -111,23 +139,63 @@ class DoctorsController extends AppController
     public function edit($id)
     {
         $doctorsTable = $this->fetchTable("Doctors");
-        $doctor = $doctorsTable->get($id);
+        $profilesTable = $this->fetchTable("DoctorProfiles");
         $data = $this->request->getData();
 
-        $doctor = $doctorsTable->patchEntity($doctor, $data);
-        $doctorsTable->saveOrFail($doctor);
+        $connection = $doctorsTable->getConnection();
+
+        if ($profilesTable->getConnection() !== $connection) {
+            throw new \LogicException('DOCTOR_EDIT_CONNECTION_MISMATCH');
+        }
 
         $profileFields = array_intersect_key($data, array_flip([
             "display_name", "biography", "years_of_experience", "consultation_fee",
             "hospital_name", "specialty_tags", "default_room",
         ]));
 
-        if (!empty($profileFields)) {
-            $profilesTable = $this->fetchTable("DoctorProfiles");
-            $profile = $profilesTable->find()->where(["doctor_id" => $id])->firstOrFail();
-            $profile = $profilesTable->patchEntity($profile, $profileFields);
-            $profilesTable->saveOrFail($profile);
-        }
+        $actorId = $this->currentUserId();
+        $logger = new AuditLogger();
+        $logger->setTableLocator($this->getTableLocator());
+        $audit = $logger->forTransaction($connection);
+
+        $doctor = $connection->transactional(function ($connection) use (
+            $doctorsTable,
+            $profilesTable,
+            $id,
+            $data,
+            $profileFields,
+            $audit,
+            $actorId
+        ) {
+            DoctorEmploymentLock::acquire($connection, (int)$id);
+
+            $doctor = $doctorsTable->get($id);
+            $doctor = $doctorsTable->patchEntity($doctor, $data);
+            $doctorsTable->saveOrFail($doctor);
+
+            if (!empty($profileFields)) {
+                $profile = $profilesTable->find()
+                    ->where(["doctor_id" => $id])
+                    ->firstOrFail();
+
+                $profile = $profilesTable->patchEntity($profile, $profileFields);
+                $profilesTable->saveOrFail($profile);
+            }
+
+            $audit->log(
+                $connection,
+                $actorId,
+                'update_doctor',
+                'Doctor',
+                (int)$doctor->id,
+                [
+                    'profile_fields' => array_keys($profileFields),
+                ],
+                null
+            );
+
+            return $doctor;
+        });
 
         return $this->respond(["doctor" => $doctor]);
     }
@@ -136,11 +204,35 @@ class DoctorsController extends AppController
     {
         // Không xóa cứng dữ liệu y tế - chỉ vô hiệu hóa tài khoản.
         $doctorsTable = $this->fetchTable("Doctors");
-        $doctor = $doctorsTable->get($id);
-        $doctor->employment_status = "inactive";
-        $doctorsTable->saveOrFail($doctor);
+        $connection = $doctorsTable->getConnection();
 
-        (new AuditLogger())->log($this->currentUserId(), 'deactivate_doctor', 'Doctor', $doctor->id);
+        $actorId = $this->currentUserId();
+        $logger = new AuditLogger();
+        $logger->setTableLocator($this->getTableLocator());
+        $audit = $logger->forTransaction($connection);
+
+        $connection->transactional(function ($connection) use (
+            $doctorsTable,
+            $id,
+            $audit,
+            $actorId
+        ) {
+            DoctorEmploymentLock::acquire($connection, (int)$id);
+
+            $doctor = $doctorsTable->get($id);
+            $doctor->employment_status = "inactive";
+            $doctorsTable->saveOrFail($doctor);
+
+            $audit->log(
+                $connection,
+                $actorId,
+                'deactivate_doctor',
+                'Doctor',
+                (int)$doctor->id,
+                [],
+                null
+            );
+        });
 
         return $this->respond(["message" => "Đã vô hiệu hóa bác sĩ."]);
     }

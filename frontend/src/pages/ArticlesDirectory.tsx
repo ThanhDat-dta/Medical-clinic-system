@@ -6,10 +6,10 @@ import {
   Utensils, Bookmark, ArrowRight, Newspaper,
 } from "lucide-react";
 import { api } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
 import PublicNavbar from "../components/PublicNavbar";
 import PublicFooter from "../components/PublicFooter";
-import type { Article } from "../types";
+import type { Article, IconComponent } from "../types";
 import { articleCoverImage } from "../utils/articleImages";
 
 /**
@@ -18,7 +18,7 @@ import { articleCoverImage } from "../utils/articleImages";
  * - hiện tại trang này chỉ đọc, chưa có form tạo bài viết.
  */
 
-const CATEGORY_STYLE: Record<string, { icon: any; bg: string; fg: string }> = {
+const CATEGORY_STYLE: Record<string, { icon: IconComponent; bg: string; fg: string }> = {
   "Tim mạch": { icon: HeartPulse, bg: "bg-rose-500", fg: "text-rose-500" },
   "Thần kinh": { icon: Brain, bg: "bg-violet-500", fg: "text-violet-500" },
   "Sức khỏe trẻ em": { icon: Baby, bg: "bg-amber-500", fg: "text-amber-500" },

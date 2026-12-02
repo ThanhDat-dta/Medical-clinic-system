@@ -1,0 +1,98 @@
+// Archived reference only. Not part of the redesigned runner image.
+import { constants } from "node:fs";
+import { open, readFile } from "node:fs/promises";
+import pg from "pg";
+import { isReadOnlyMount, targets, validateCredentials, validateManifest, validateOperatorFile } from "./approval-policy.js";
+
+const manifestPath = "/run/phase3/manifest.json";
+const credentialsPath = "/run/phase3/credentials.json";
+
+async function readOperatorJson(path, secret = false) {
+  let handle;
+  try {
+    const mountInfo = await readFile("/proc/self/mountinfo", "utf8");
+    if (!isReadOnlyMount(mountInfo, path)) throw new Error("Operator mount is not read-only.");
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    validateOperatorFile(await handle.stat(), secret, process.geteuid?.());
+    return JSON.parse(await handle.readFile({ encoding: "utf8" }));
+  } catch {
+    throw new Error("Operator file unavailable or unsafe.");
+  } finally {
+    if (handle) await handle.close();
+  }
+}
+
+export async function assertApproval() {
+  const manifest = await readOperatorJson(manifestPath);
+  validateManifest(manifest);
+  return manifest;
+}
+
+export async function verifiedDatabase() {
+  assertRuntimeGatesComplete();
+  await assertApproval();
+  const credentials = await readOperatorJson(credentialsPath, true);
+  validateCredentials(credentials);
+  const client = new pg.Client({
+    host: targets.databaseIp,
+    port: 5432,
+    database: targets.database,
+    user: credentials.username,
+    password: credentials.password,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    await client.connect();
+    const result = await client.query(`
+      SELECT current_database() AS name,
+             (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
+             (SELECT system_identifier::text FROM pg_control_system()) AS system_identifier,
+             host(inet_server_addr()) AS server_address, inet_server_port() AS server_port,
+             current_user AS role_name,
+             (SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+                FROM pg_roles WHERE rolname=current_user) AS privileged,
+             NOT EXISTS (
+               SELECT 1 FROM (VALUES
+                 ('public.users','INSERT'), ('public.users','SELECT'),
+                 ('public.doctors','INSERT'), ('public.doctors','SELECT'),
+                 ('public.doctor_schedules','INSERT'), ('public.doctor_schedules','SELECT'),
+                 ('public.patients','INSERT'), ('public.patients','SELECT'),
+                 ('public.appointments','INSERT'), ('public.appointments','SELECT'),
+                 ('public.appointments','UPDATE'),
+                 ('public.medical_records','INSERT'), ('public.medical_records','SELECT'),
+                 ('public.specialties','SELECT'), ('public.check_ins','SELECT'),
+                 ('public.queue_entries','SELECT'), ('public.encounters','SELECT')
+               ) AS needed(table_name, privilege)
+               WHERE NOT has_table_privilege(needed.table_name, needed.privilege)
+             ) AS required_table_privileges,
+             NOT EXISTS (
+               SELECT 1 FROM (VALUES ('public.users'), ('public.doctors'),
+                 ('public.doctor_schedules'), ('public.patients'),
+                 ('public.appointments'), ('public.medical_records')) AS needed(table_name)
+               WHERE pg_get_serial_sequence(needed.table_name, 'id') IS NULL
+                  OR NOT has_sequence_privilege(pg_get_serial_sequence(needed.table_name, 'id'), 'USAGE')
+             ) AS required_sequence_privileges
+    `);
+    const identity = result.rows[0];
+    if (identity.name !== targets.database || identity.oid !== targets.oid
+      || identity.system_identifier !== targets.systemIdentifier || identity.server_address !== targets.databaseIp
+      || identity.server_port !== 5432 || identity.role_name !== targets.role
+      || identity.privileged !== false || identity.required_table_privileges !== true
+      || identity.required_sequence_privileges !== true) {
+      throw new Error("Synthetic DB identity or privileges do not match.");
+    }
+    await assertApproval();
+    return client;
+  } catch {
+    await client.end();
+    throw new Error("Synthetic DB verification failed.");
+  }
+}
+
+function assertRuntimeGatesComplete() {
+  throw new Error("Browser UAT runtime gates are incomplete.");
+}
+
+export default async function globalSetup() {
+  throw new Error("Browser UAT harness is incomplete; no browser tests may run.");
+}

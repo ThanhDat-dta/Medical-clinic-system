@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { format, parseISO } from "date-fns";
-import { CalendarDays, Users, Clock3, Star, User as UserIcon } from "lucide-react";
+import { CalendarDays } from "lucide-react";
 import { api } from "../../services/api";
-import type { Appointment, DoctorOverviewStats } from "../../types";
+import type { Appointment, Doctor, DoctorOverviewStats } from "../../types";
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: "Chờ khám", cls: "bg-amber-100 text-amber-700" },
@@ -24,7 +24,7 @@ export default function DoctorOverview() {
     queryFn: async () =>
       (
         await api.get<{
-          doctor: any;
+          doctor: Doctor;
           stats: DoctorOverviewStats;
           today_appointments: Appointment[];
           recent_patients: Appointment[];
@@ -131,7 +131,7 @@ export default function DoctorOverview() {
   );
 }
 
-function StatCard({ dotColor, label, value, sub, subCls }: { dotColor: string; label: string; value: any; sub: string; subCls: string }) {
+function StatCard({ dotColor, label, value, sub, subCls }: { dotColor: string; label: string; value: string | number | null | undefined; sub: string; subCls: string }) {
   return (
     <div className="bg-white rounded-2xl border border-gray-100 p-5">
       <p className="flex items-center gap-1.5 text-xs text-gray-500 mb-2">

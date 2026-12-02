@@ -1,0 +1,25 @@
+{
+  "approval": {
+    "status": "PENDING_OPERATOR_APPROVAL",
+    "approved_by": "REPLACE_WITH_APPROVER",
+    "environment_id": "mcs-phase3-synthetic-REPLACE",
+    "approved_at": "REPLACE_WITH_ISO_8601_UTC",
+    "expires_at": "REPLACE_WITH_SHORT_LIVED_ISO_8601_UTC",
+    "network_isolated": false,
+    "exclusive_writer_window": false,
+    "schema_manifest_sha256": "REPLACE_WITH_CONFIRMED_MANIFEST_SHA256"
+  },
+  "target": {
+    "database_name": "mcs_txn_test_REPLACE",
+    "system_identifier": "REPLACE_WITH_VERIFIED_POSTGRES_SYSTEM_IDENTIFIER",
+    "database_oid": "REPLACE_WITH_DATABASE_OID",
+    "host_ip": "REPLACE_WITH_LITERAL_PRIVATE_IP",
+    "port": "5432",
+    "username": "clinic_txn_runtime",
+    "schema_name": "public",
+    "schema_oid": "REPLACE_WITH_SCHEMA_OID",
+    "schema_revision": "v28",
+    "schema_manifest_sha256": "REPLACE_WITH_CONFIRMED_MANIFEST_SHA256",
+    "application_name_prefix": "clinic_txn_it_synth:"
+  }
+}

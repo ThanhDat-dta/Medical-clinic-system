@@ -1,0 +1,121 @@
+# Phase 3 SYNTHETIC test environment. Not part of the development/production stack.
+# Never run this file without "-f" and never merge it with the repository-root compose files.
+# API and DB stay on one internal network; only the optional UAT frontend is published to host loopback.
+# Nothing here has been started or validated by the agent; see README.md for the operator procedure.
+name: mcs-phase3-synthetic
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mcs-phase3-postgres
+    environment:
+      POSTGRES_USER: ${PHASE3_PG_BOOTSTRAP_USER:?set a bootstrap superuser name for this disposable container}
+      POSTGRES_PASSWORD: ${PHASE3_PG_BOOTSTRAP_PASSWORD:?set a bootstrap password for this disposable container}
+      POSTGRES_DB: postgres
+    volumes:
+      - mcs_phase3_pgdata:/var/lib/postgresql/data
+      - ../../database/migrations:/migrations:ro
+      - ./specialty-baseline.sql:/phase3/specialty-baseline.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      phase3:
+        ipv4_address: 10.77.29.10
+
+  api:
+    image: mcs-phase3-backend:synthetic
+    container_name: mcs-phase3-api
+    build:
+      context: ../../backend
+      dockerfile: ../infrastructure/phase3-synthetic/backend.synthetic.Dockerfile
+    profiles: ["api"]
+    environment:
+      APP_ENV: test
+      APP_DEBUG: "false"
+      PHASE3_TEST_CLOCK_ENABLED: "1"
+      DB_HOST: 10.77.29.10
+      DB_PORT: "5432"
+      DB_DATABASE: ${PHASE3_DB_NAME:?set the mcs_phase3_test_* database name}
+      DB_USERNAME: ${PHASE3_DB_USER:?set the application role}
+      DB_PASSWORD: ${PHASE3_DB_PASSWORD:?set the application role password}
+      JWT_SECRET: ${PHASE3_JWT_SECRET:?generate a secret used only by this environment}
+      SECURITY_SALT: ${PHASE3_SECURITY_SALT:?generate a salt used only by this environment}
+      # No real delivery channel is reachable: the network is internal and these point at nothing.
+      SMTP_HOST: 127.0.0.1
+      SMS_PROVIDER: "null"
+      OPENAI_API_KEY: ""
+      REDIS_HOST: 127.0.0.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      phase3:
+        ipv4_address: 10.77.29.11
+
+  # Runs the isolated runner inside the synthetic network so the DB server address/port seen by
+  # PostgreSQL (inet_server_addr/port) equal the approved values.
+  runner:
+    image: mcs-phase3-backend:synthetic
+    container_name: mcs-phase3-runner
+    profiles: ["runner"]
+    working_dir: /var/www/html
+    command: ["composer", "test:phase3-isolated"]
+    environment:
+      COMPOSER_ALLOW_SUPERUSER: "1"
+      PHASE3_TEST_ISOLATION_MANIFEST: /manifest/manifest.json
+      PHASE3_TEST_API_BASE_URL: http://10.77.29.11:80
+      PHASE3_TEST_DB_HOST: 10.77.29.10
+      PHASE3_TEST_DB_PORT: "5432"
+      PHASE3_TEST_DB_DATABASE: ${PHASE3_DB_NAME:?set the mcs_phase3_test_* database name}
+      PHASE3_TEST_DB_USERNAME: ${PHASE3_DB_USER:?set the application role}
+      PHASE3_TEST_DB_PASSWORD: ${PHASE3_DB_PASSWORD:?set the application role password}
+    volumes:
+      # Operator-owned directory OUTSIDE the repository containing only manifest.json.
+      - ${PHASE3_MANIFEST_DIR:?absolute path of the operator manifest directory}:/manifest:ro
+    networks:
+      phase3:
+        ipv4_address: 10.77.29.12
+
+  frontend:
+    image: mcs-phase3-frontend:synthetic
+    container_name: mcs-phase3-frontend
+    build:
+      context: ../../frontend
+      dockerfile: ../infrastructure/phase3-synthetic/frontend.synthetic.Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    profiles: ["uat"]
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4174:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      phase3:
+        ipv4_address: 10.77.29.13
+
+networks:
+  phase3:
+    name: mcs-phase3-net
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.77.29.0/24
+
+volumes:
+  mcs_phase3_pgdata:
+    name: mcs_phase3_pgdata

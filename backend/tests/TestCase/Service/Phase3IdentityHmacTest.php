@@ -32,6 +32,7 @@ final class Phase3IdentityHmacTest extends TestCase
             'instance_id' => 'api-instance-01',
             'challenge' => str_repeat('a', 64),
             'status' => 'READY',
+            'system_identifier' => '7654321098765432100',
             'database_name' => 'mcs_phase3_test_example',
             'database_oid' => '16384',
             'server_address' => '10.77.29.10',
@@ -72,6 +73,33 @@ final class Phase3IdentityHmacTest extends TestCase
 
         self::assertTrue(
             Phase3IdentityHmac::verifyResponse($fields, $signature, self::SECRET)
+        );
+    }
+
+    public function testResponseCanonicalFormatUsesFifteenFieldsInFixedOrder(): void
+    {
+        $fields = $this->responseFields();
+
+        self::assertSame(
+            implode("\n", [
+                'PHASE3-IDENTITY-RESPONSE-V1',
+                'phase3-test-key',
+                '1795500000',
+                'phase3-synthetic',
+                'api-instance-01',
+                str_repeat('a', 64),
+                'READY',
+                '7654321098765432100',
+                'mcs_phase3_test_example',
+                '16384',
+                '10.77.29.10',
+                '5432',
+                'public',
+                '2200',
+                'v28',
+                str_repeat('b', 64),
+            ]),
+            Phase3IdentityHmac::canonicalResponse($fields)
         );
     }
 
@@ -152,5 +180,60 @@ final class Phase3IdentityHmacTest extends TestCase
             ]),
             Phase3IdentityHmac::canonicalRequest($fields)
         );
+    }
+
+    public function testReadyResponseRejectsMissingSystemIdentifier(): void
+    {
+        $fields = $this->responseFields();
+        unset($fields['system_identifier']);
+
+        $this->expectException(InvalidArgumentException::class);
+
+        Phase3IdentityHmac::canonicalResponse($fields);
+    }
+
+    public function testReadyResponseRejectsInvalidSystemIdentifier(): void
+    {
+        $fields = $this->responseFields();
+        $fields['system_identifier'] = '18446744073709551616';
+
+        $this->expectException(InvalidArgumentException::class);
+
+        Phase3IdentityHmac::canonicalResponse($fields);
+    }
+
+    public function testNotReadyResponseAllowsEmptyIdentityFields(): void
+    {
+        $fields = $this->responseFields();
+        $fields['status'] = 'NOT_READY';
+
+        foreach ([
+            'system_identifier',
+            'database_name',
+            'database_oid',
+            'server_address',
+            'server_port',
+            'schema_name',
+            'schema_oid',
+            'schema_revision',
+            'schema_manifest_sha256',
+        ] as $field) {
+            $fields[$field] = '';
+        }
+
+        self::assertIsString(
+            Phase3IdentityHmac::canonicalResponse($fields)
+        );
+    }
+
+    public function testNotReadyResponseStillRejectsNullSystemIdentifier(): void
+    {
+        $fields = $this->responseFields();
+        $fields['status'] = 'NOT_READY';
+        $fields['system_identifier'] = null;
+
+        $this->expectException(InvalidArgumentException::class);
+
+        Phase3IdentityHmac::canonicalResponse($fields);
     }
 }

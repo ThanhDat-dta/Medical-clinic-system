@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, Star } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
 import { isAxiosError } from "axios";
 import { api } from "../services/api";
+import { useClinicReviewIdentity } from "../hooks/useClinicReviewIdentity";
 import type { Appointment } from "../types";
 
 const HIGHLIGHTS = [
@@ -21,6 +22,7 @@ const CRITERIA: { key: string; label: string }[] = [
   { key: "wait_rating", label: "Thời gian chờ" },
   { key: "facility_rating", label: "Cơ sở vật chất" },
 ];
+const EMPTY_APPOINTMENTS: Appointment[] = [];
 
 export default function ClinicReviewForm({
   appointmentId,
@@ -30,6 +32,7 @@ export default function ClinicReviewForm({
   onCancel?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const patientUserId = useClinicReviewIdentity();
   const [selectedAppointmentId, setSelectedAppointmentId] = useState(appointmentId ? String(appointmentId) : "");
   const [rating, setRating] = useState(0);
   const [criteria, setCriteria] = useState<Record<string, number>>({});
@@ -38,25 +41,25 @@ export default function ClinicReviewForm({
   const [isAnonymous, setIsAnonymous] = useState(true);
   const [submitted, setSubmitted] = useState(false);
   const eligibleQuery = useQuery({
-    queryKey: ["clinic-reviews", "eligible"],
-    queryFn: async () => (await api.get<{ appointments: Appointment[] }>("/reviews/eligible")).data.appointments,
+    queryKey: ["clinic-reviews", "eligible", patientUserId],
+    queryFn: async ({ signal }) => (await api.get<{ appointments: Appointment[] }>("/reviews/eligible", { signal })).data.appointments,
+    enabled: patientUserId !== null,
   });
-  const eligibleAppointments = eligibleQuery.data ?? [];
-
-  useEffect(() => {
-    if (appointmentId) {
-      setSelectedAppointmentId(String(appointmentId));
-    } else if (!selectedAppointmentId && eligibleAppointments[0]) {
-      setSelectedAppointmentId(String(eligibleAppointments[0].id));
-    } else if (selectedAppointmentId && !eligibleAppointments.some((appointment) => String(appointment.id) === selectedAppointmentId)) {
-      setSelectedAppointmentId(eligibleAppointments[0] ? String(eligibleAppointments[0].id) : "");
-    }
-  }, [appointmentId, eligibleAppointments, selectedAppointmentId]);
-
-  const selectedAppointment = eligibleAppointments.find((appointment) => String(appointment.id) === selectedAppointmentId);
+  const eligibleAppointments = useMemo(
+    () => eligibleQuery.data ?? EMPTY_APPOINTMENTS,
+    [eligibleQuery.data]
+  );
+  const selectedAppointmentIdForForm = appointmentId
+    ? String(appointmentId)
+    : eligibleAppointments.some((appointment) => String(appointment.id) === selectedAppointmentId)
+      ? selectedAppointmentId
+      : String(eligibleAppointments[0]?.id ?? "");
+  const selectedAppointment = eligibleAppointments.find(
+    (appointment) => String(appointment.id) === selectedAppointmentIdForForm
+  );
   const submitMutation = useMutation({
     mutationFn: async () => api.post("/reviews", {
-      appointment_id: Number(selectedAppointmentId),
+      appointment_id: Number(selectedAppointmentIdForForm),
       rating,
       ...criteria,
       tags,
@@ -81,6 +84,10 @@ export default function ClinicReviewForm({
         {onCancel && <button onClick={onCancel} className="mt-4 rounded-lg border border-white/20 px-4 py-2 text-sm text-white hover:bg-white/10">Đóng</button>}
       </div>
     );
+  }
+
+  if (patientUserId === null) {
+    return <p role="alert" className="text-sm text-rose-200">Không thể xác minh phiên bệnh nhân để tải lượt khám.</p>;
   }
 
   if (eligibleQuery.isLoading) {
@@ -113,7 +120,7 @@ export default function ClinicReviewForm({
         <label className="block text-sm font-medium text-white">
           Chọn lượt khám đã hoàn thành
           <select
-            value={selectedAppointmentId}
+            value={selectedAppointmentIdForForm}
             onChange={(event) => setSelectedAppointmentId(event.target.value)}
             className="mt-2 w-full rounded-xl border border-white/15 bg-slate-800 px-3 py-2.5 text-sm text-white"
           >

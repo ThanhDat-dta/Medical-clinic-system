@@ -5,8 +5,14 @@ namespace App\Controller\Api\Admin;
 
 use App\Controller\AppController;
 use App\Service\AuditLogger;
+use App\Service\ClinicTransactionOutcomeException;
+use App\Service\TransactionalAuditWriter;
+use Cake\Database\Connection;
 use Cake\Event\EventInterface;
 use Cake\I18n\FrozenTime;
+use Cake\Log\Log;
+use RuntimeException;
+use Throwable;
 
 /**
  * "Cài đặt hệ thống" - 3 phần: Cài đặt chung + Thông tin phòng khám (1 dòng
@@ -39,6 +45,7 @@ class SettingsController extends AppController
             'default_slot_duration_minutes', 'allow_online_booking',
             'require_admin_approval', 'auto_email_confirmation',
             'clinic_name', 'clinic_address', 'clinic_phone', 'clinic_email',
+            'late_arrival_first_threshold_minutes', 'late_arrival_second_threshold_minutes',
         ];
         $data = array_intersect_key($data, array_flip($allowedFields));
         if ($data === []) {
@@ -53,6 +60,8 @@ class SettingsController extends AppController
         foreach ([
             'max_patients_per_day' => [1, 10000],
             'default_slot_duration_minutes' => [5, 120],
+            'late_arrival_first_threshold_minutes' => [1, 240],
+            'late_arrival_second_threshold_minutes' => [2, 480],
         ] as $field => [$minimum, $maximum]) {
             if (array_key_exists($field, $data)) {
                 $value = filter_var($data[$field], FILTER_VALIDATE_INT);
@@ -60,6 +69,28 @@ class SettingsController extends AppController
                     return $this->respondError('Giá trị giới hạn bệnh nhân hoặc thời lượng khám không hợp lệ.', 422);
                 }
                 $data[$field] = $value;
+            }
+        }
+        $lateThresholdsAreBeingUpdated =
+            array_key_exists('late_arrival_first_threshold_minutes', $data)
+            || array_key_exists('late_arrival_second_threshold_minutes', $data);
+
+        if ($lateThresholdsAreBeingUpdated) {
+            $firstLateThreshold = (int)(
+                $data['late_arrival_first_threshold_minutes']
+                ?? $settings->late_arrival_first_threshold_minutes
+            );
+
+            $secondLateThreshold = (int)(
+                $data['late_arrival_second_threshold_minutes']
+                ?? $settings->late_arrival_second_threshold_minutes
+            );
+
+            if ($secondLateThreshold <= $firstLateThreshold) {
+                return $this->respondError(
+                    'Ngưỡng đến muộn thứ hai phải lớn hơn ngưỡng thứ nhất.',
+                    422
+                );
             }
         }
         foreach (['opening_time', 'closing_time'] as $field) {
@@ -78,12 +109,173 @@ class SettingsController extends AppController
             return $this->respondError('Email phòng khám không hợp lệ.', 422);
         }
 
+        $previousLateThresholds = [
+            'first' => (int)$settings->late_arrival_first_threshold_minutes,
+            'second' => (int)$settings->late_arrival_second_threshold_minutes,
+        ];
         $settings = $table->patchEntity($settings, $data);
-        $table->saveOrFail($settings);
+        $connection = $table->getConnection();
 
-        (new AuditLogger())->log($this->currentUserId(), 'update_clinic_settings', 'ClinicSettings', $settings->id);
+        $actorId = $this->currentUserId();
 
+        try {
+            $settings = $this->settingsTransaction(
+                $connection,
+                function (TransactionalAuditWriter $audit) use (
+                    $connection,
+                    $table,
+                    $settings,
+                    $actorId,
+                    $previousLateThresholds
+                ) {
+                    $audit->assertActive($connection);
+
+                    $savedSettings = $table->saveOrFail(
+                        $settings,
+                        ['atomic' => false]
+                    );
+
+                    $audit->log(
+                        $connection,
+                        $actorId,
+                        'update_clinic_settings',
+                        'ClinicSettings',
+                        (int)$savedSettings->id,
+                        [
+                            'late_arrival_thresholds_before' => $previousLateThresholds,
+                            'late_arrival_thresholds_after' => [
+                                'first' => (int)$savedSettings->late_arrival_first_threshold_minutes,
+                                'second' => (int)$savedSettings->late_arrival_second_threshold_minutes,
+                            ],
+                        ],
+                        null
+                    );
+
+                    return $savedSettings;
+                }
+            );
+        } catch (ClinicTransactionOutcomeException $exception) {
+            Log::error(sprintf(
+                'Clinic settings transaction failed: outcome=%s cause=%s',
+                $exception->outcome,
+                $exception->getPrevious()
+                    ? $exception->getPrevious()::class
+                    : $exception::class
+            ));
+
+            $this->respondTransactionOutcome($exception);
+            return;
+        }
         return $this->respond(['settings' => $settings, 'message' => 'Đã lưu cài đặt hệ thống.']);
+    }
+
+    private function settingsTransaction(
+        Connection $connection,
+        callable $callback
+    ): mixed {
+        $driver = $connection->getWriteDriver();
+
+        if ($connection->inTransaction() || $driver->inTransaction()) {
+            throw new ClinicTransactionOutcomeException(
+                ClinicTransactionOutcomeException::BEGIN_FAILED,
+                'TRANSACTION_ALREADY_ACTIVE'
+            );
+        }
+
+        $logger = new AuditLogger();
+        $logger->setTableLocator($this->getTableLocator());
+        $audit = $logger->forTransaction($connection);
+
+        try {
+            $connection->begin();
+
+            if (!$connection->inTransaction() || !$driver->inTransaction()) {
+                throw new RuntimeException('BEGIN_NOT_CONFIRMED');
+            }
+        } catch (Throwable $failure) {
+            try {
+                $connectionActive = $connection->inTransaction();
+                $driverActive = $driver->inTransaction();
+            } catch (Throwable) {
+                $connectionActive = true;
+                $driverActive = true;
+            }
+
+            if (!$connectionActive && !$driverActive) {
+                throw new ClinicTransactionOutcomeException(
+                    ClinicTransactionOutcomeException::BEGIN_FAILED,
+                    ClinicTransactionOutcomeException::BEGIN_FAILED,
+                    $failure
+                );
+            }
+
+            $rolledBack = $this->rollbackSettings($connection);
+
+            throw new ClinicTransactionOutcomeException(
+                $rolledBack
+                    ? ClinicTransactionOutcomeException::ROLLED_BACK
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                $rolledBack
+                    ? ClinicTransactionOutcomeException::BEGIN_FAILED
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                $failure
+            );
+        }
+
+        try {
+            $audit->assertActive($connection);
+            $result = $callback($audit);
+            $audit->assertActive($connection);
+        } catch (Throwable $failure) {
+            $rolledBack = $this->rollbackSettings($connection);
+
+            throw new ClinicTransactionOutcomeException(
+                $rolledBack
+                    ? ClinicTransactionOutcomeException::ROLLED_BACK
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                $failure->getMessage() !== ''
+                    ? $failure->getMessage()
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                $failure
+            );
+        }
+
+        try {
+            if (
+                !$connection->commit()
+                || $driver->inTransaction()
+                || $connection->inTransaction()
+            ) {
+                throw new RuntimeException('COMMIT_NOT_CONFIRMED');
+            }
+        } catch (Throwable $failure) {
+            throw new ClinicTransactionOutcomeException(
+                ClinicTransactionOutcomeException::COMMIT_UNKNOWN,
+                ClinicTransactionOutcomeException::COMMIT_UNKNOWN,
+                $failure
+            );
+        }
+
+        return $result;
+    }
+
+    private function rollbackSettings(Connection $connection): bool
+    {
+        try {
+            $driver = $connection->getWriteDriver();
+            $rolledBack = $connection->rollback();
+
+            return $rolledBack
+                && !$driver->inTransaction()
+                && !$connection->inTransaction();
+        } catch (Throwable $exception) {
+            Log::error(sprintf(
+                'Clinic settings rollback failed: cause=%s',
+                $exception::class
+            ));
+
+            return false;
+        }
     }
 
     private function formatTime(mixed $value): string
@@ -141,7 +333,7 @@ class SettingsController extends AppController
     {
         $logs = $this->fetchTable('AuditLogs')->find()
             ->contain(['Users'])
-            ->order(['created_at' => 'DESC'])
+            ->order(['AuditLogs.created_at' => 'DESC'])
             ->limit(100)
             ->all()
             ->toArray();

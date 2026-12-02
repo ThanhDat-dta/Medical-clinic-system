@@ -2,10 +2,12 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { format, parseISO, differenceInYears } from "date-fns";
-import { Activity, CalendarDays, CheckCircle2, Clock3, Phone, Search, Users, XCircle, Loader2 } from "lucide-react";
+import { Activity, CalendarDays, CheckCircle2, Clock3, Phone, RefreshCw, Search, Users, XCircle, Loader2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { api } from "../../services/api";
-import type { Appointment, Medication } from "../../types";
+import { api, postWithStableIdempotencyKey } from "../../services/api";
+import { useAuth } from "../../hooks/authContext";
+import type { Appointment, DoctorAcceptResponse, DoctorDispatchResponse, DoctorQueueResponse, Medication } from "../../types";
+import DoctorEncounterWorkspace from "./DoctorEncounterWorkspace";
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   pending: { label: "Chờ khám", cls: "bg-amber-100 text-amber-700" },
@@ -31,6 +33,16 @@ const APPOINTMENT_TYPE_LABEL: Record<string, string> = {
   deep_consultation: "Khám chuyên sâu",
   emergency: "Cấp cứu",
   internal: "Khám nội bộ",
+};
+const QUEUE_STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  waiting: { label: "Đang chờ", cls: "bg-amber-100 text-amber-700" },
+  called: { label: "Đã gọi", cls: "bg-blue-100 text-blue-700" },
+  skipped: { label: "Đã bỏ lượt", cls: "bg-orange-100 text-orange-700" },
+  accepted: { label: "Đang khám", cls: "bg-primary/10 text-primary" },
+  in_progress: { label: "Đang khám", cls: "bg-primary/10 text-primary" },
+  completed: { label: "Đã hoàn tất", cls: "bg-success/10 text-success" },
+  withdrawn: { label: "Đã rút khỏi hàng đợi", cls: "bg-gray-100 text-gray-500" },
+  no_show: { label: "Không đến", cls: "bg-gray-100 text-gray-500" },
 };
 
 type PrescriptionDraft = {
@@ -58,11 +70,26 @@ const emptyPrescription: PrescriptionDraft = {
 };
 
 export default function DoctorTodayAppointments() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const today = format(new Date(), "yyyy-MM-dd");
+  const verificationKey = `clinic:doctor-queue-verification:${user?.id ?? "unknown"}`;
+  const [verification, setVerification] = useState<{
+    required: boolean;
+    reviewed: boolean;
+    storageError: boolean;
+    refreshFailed: boolean;
+  }>(() => {
+    try {
+      return { required: sessionStorage.getItem(verificationKey) !== null, reviewed: false, storageError: false, refreshFailed: false };
+    } catch {
+      return { required: true, reviewed: false, storageError: true, refreshFailed: false };
+    }
+  });
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedEncounterId, setSelectedEncounterId] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
   const [clinicalNotes, setClinicalNotes] = useState("");
@@ -88,20 +115,69 @@ export default function DoctorTodayAppointments() {
       (await api.get<{ medications: Medication[] }>("/doctor/medications")).data.medications,
   });
 
-  const { data: clinicQueue } = useQuery({
-    queryKey: ["doctor", "clinic-queue", today],
+  const {
+    data: clinicQueue,
+    isLoading: queueLoading,
+    isError: queueError,
+    error: queueLoadError,
+    refetch: refetchQueue,
+    isFetching: queueFetching,
+  } = useQuery({
+    queryKey: ["doctor", "queue", today],
     queryFn: async () =>
-      (await api.get<{
-        queue: {
-          current_exam: Appointment | null;
-          queue: { appointment: Appointment; estimated_wait_minutes: number; estimated_call_time: string; patients_ahead_count: number }[];
-          average_exam_minutes: number;
-        };
-      }>("/doctor/queue", { params: { date: today } })).data.queue,
+      (await api.get<DoctorQueueResponse>("/doctor/queue", { params: { date: today } })).data,
     refetchInterval: 15000,
   });
 
+  const beginQueueOperation = (): boolean => {
+    try {
+      sessionStorage.setItem(verificationKey, "pending");
+      setVerification({ required: true, reviewed: false, storageError: false, refreshFailed: false });
+      return true;
+    } catch {
+      setVerification({ required: true, reviewed: false, storageError: true, refreshFailed: false });
+      return false;
+    }
+  };
+
+  const clearVerification = () => {
+    try {
+      sessionStorage.removeItem(verificationKey);
+      setVerification({ required: false, reviewed: false, storageError: false, refreshFailed: false });
+    } catch {
+      setVerification({ required: true, reviewed: false, storageError: true, refreshFailed: false });
+    }
+  };
+
+  const refreshForVerification = async () => {
+    setVerification((state) => ({ ...state, reviewed: false }));
+    try {
+      await refetchQueue({ throwOnError: true });
+      setVerification((state) => ({ ...state, reviewed: true, refreshFailed: false }));
+    } catch {
+      setVerification((state) => ({ ...state, reviewed: false, refreshFailed: true }));
+    }
+  };
+
+  const refreshAfterCommit = async () => {
+    try {
+      await refetchQueue({ throwOnError: true });
+      clearVerification();
+    } catch {
+      setVerification({ required: true, reviewed: false, storageError: false, refreshFailed: true });
+    }
+  };
+
+  const handleQueueOperationError = (error: unknown) => {
+    if (queueOutcomeIsUncertain(error)) {
+      setVerification({ required: true, reviewed: false, storageError: false, refreshFailed: false });
+    } else {
+      clearVerification();
+    }
+  };
+
   const selected = appointments?.find((a) => a.id === selectedId) ?? appointments?.[0];
+  const activeEncounterId = selectedEncounterId ?? clinicQueue?.active_encounter?.id ?? null;
   const livePrescriptionWarnings = prescriptions.flatMap((item) => {
     const medication = medications?.find((entry) => entry.id === Number(item.medication_id));
     if (!medication) return [];
@@ -122,22 +198,32 @@ export default function DoctorTodayAppointments() {
     return warnings;
   });
 
-  const checkInMutation = useMutation({
-    mutationFn: async (id: number) => api.patch(`/appointments/${id}/check-in`),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", today] });
-      queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", "upcoming"] });
-      queryClient.invalidateQueries({ queryKey: ["doctor", "clinic-queue", today] });
+  const dispatchMutation = useMutation({
+    retry: false,
+    mutationFn: async () => postWithStableIdempotencyKey<DoctorDispatchResponse>(
+      "/doctor/queue/dispatch",
+      { date: today },
+      `doctor:${user?.id ?? "unknown"}:dispatch:${today}`
+    ),
+    onSuccess: async (response) => {
+      setSelectedEncounterId(response.data.encounter.id);
+      await refreshAfterCommit();
     },
+    onError: handleQueueOperationError,
   });
 
-  const dispatchMutation = useMutation({
-    mutationFn: async () => api.post("/doctor/queue/dispatch", { date: today }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["doctor", "clinic-queue", today] });
-      queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", today] });
-      queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", "upcoming"] });
+  const acceptMutation = useMutation({
+    retry: false,
+    mutationFn: async (queueEntryId: number) => postWithStableIdempotencyKey<DoctorAcceptResponse>(
+      `/doctor/queue-entries/${queueEntryId}/accept`,
+      {},
+      `doctor:${user?.id ?? "unknown"}:accept:${queueEntryId}`
+    ),
+    onSuccess: async (response) => {
+      setSelectedEncounterId(response.data.encounter.id);
+      await refreshAfterCommit();
     },
+    onError: handleQueueOperationError,
   });
 
   const completeMutation = useMutation({
@@ -145,7 +231,7 @@ export default function DoctorTodayAppointments() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", today] });
       queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", "upcoming"] });
-      queryClient.invalidateQueries({ queryKey: ["doctor", "clinic-queue", today] });
+      queryClient.invalidateQueries({ queryKey: ["doctor", "queue", today] });
     },
   });
 
@@ -243,38 +329,171 @@ export default function DoctorTodayAppointments() {
           <div>
             <h2 className="font-semibold text-gray-900">Điều phối hàng đợi</h2>
             <p className="mt-1 text-sm text-gray-500">
-              {clinicQueue?.current_exam
-                ? `Đang khám bệnh nhân #${clinicQueue.current_exam.id}`
-                : `Thời lượng khám trung bình: ${clinicQueue?.average_exam_minutes ?? 15} phút`}
+              {clinicQueue?.active_encounter
+                ? `Encounter #${clinicQueue.active_encounter.id} đang hoạt động · Queue Entry #${clinicQueue.active_encounter.queue_entry_id}`
+                : "Chỉ tiếp nhận lượt đã được lễ tân gọi."}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => dispatchMutation.mutate()}
-            disabled={dispatchMutation.isPending || !!clinicQueue?.current_exam}
-            className="rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {dispatchMutation.isPending ? "Đang gọi..." : "Gọi bệnh nhân tiếp theo"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshForVerification()}
+              disabled={queueFetching}
+              className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2.5 text-sm font-medium text-gray-700 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${queueFetching ? "animate-spin" : ""}`} />
+              Làm mới
+            </button>
+            <button
+              type="button"
+              onClick={() => { if (beginQueueOperation()) dispatchMutation.mutate(); }}
+              disabled={
+                dispatchMutation.isPending ||
+                acceptMutation.isPending ||
+                queueLoading ||
+                queueFetching ||
+                !!queueError ||
+                verification.required ||
+                !!clinicQueue?.active_encounter ||
+                !clinicQueue?.queue.some((entry) => entry.status === "called")
+              }
+              className="rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {dispatchMutation.isPending ? "Đang tiếp nhận..." : "Tiếp nhận lượt đã gọi tiếp theo"}
+            </button>
+          </div>
         </div>
-        {dispatchMutation.isError && (
-          <p role="alert" className="mt-3 text-sm text-danger">
-            {(dispatchMutation.error as { response?: { data?: { error?: string } } }).response?.data?.error ?? "Không thể gọi bệnh nhân tiếp theo."}
-          </p>
-        )}
-        {!!clinicQueue?.queue.length && (
-          <div className="mt-3 grid gap-2 sm:grid-cols-2">
-            {clinicQueue.queue.slice(0, 4).map((entry) => (
-              <div key={entry.appointment.id} className="rounded-lg bg-gray-50 px-3 py-2 text-sm">
-                <span className="font-medium text-gray-800">{entry.appointment.patient?.full_name ?? `Lịch #${entry.appointment.id}`}</span>
-                <span className="ml-2 text-xs text-gray-500">
-                  {entry.appointment.booking_source === "walk_in" ? "Walk-in" : "Online"} · chờ ~{entry.estimated_wait_minutes} phút · {entry.estimated_call_time}
-                </span>
-              </div>
-            ))}
+        {queueLoading && <p className="mt-3 text-sm text-gray-500">Đang tải hàng đợi...</p>}
+        {verification.required && !dispatchMutation.isPending && !acceptMutation.isPending && (
+          <div role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            {verification.storageError
+              ? "Không thể lưu trạng thái xác minh trong phiên trình duyệt; thao tác tiếp nhận đang bị khóa."
+              : verification.refreshFailed
+                ? "Không thể tải mới hàng đợi sau thao tác. Hãy tải lại và xác minh kết quả trước khi tiếp tục."
+                : "Kết quả thao tác cần được xác minh. Hãy tải mới hàng đợi và đối chiếu kết quả giao dịch trước khi tiếp tục; không gửi lại bằng khóa mới."}
+            {!verification.storageError && verification.reviewed && !queueError && !queueFetching && (
+              <button type="button" onClick={clearVerification} className="mt-2 block font-semibold underline">
+                Tôi đã xác minh kết quả giao dịch và trạng thái hàng đợi
+              </button>
+            )}
           </div>
         )}
+        {queueError && (
+          <div role="alert" className="mt-3 rounded-lg bg-danger/10 p-3 text-sm text-danger">
+            <p>{getQueueErrorMessage(queueLoadError)}</p>
+            {clinicQueue && (
+              <p className="mt-1">
+                Đang giữ dữ liệu hàng đợi đã tải trước đó; không thể tiếp nhận lượt cho đến khi xác minh tải mới thành công.
+              </p>
+            )}
+            <button type="button" onClick={() => void refreshForVerification()} className="mt-2 font-semibold underline">
+              Thử tải lại hàng đợi
+            </button>
+          </div>
+        )}
+        {clinicQueue?.active_encounter && (
+          <div className="mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm text-primary">
+            Đang có Encounter #{clinicQueue.active_encounter.id} (trạng thái: {clinicQueue.active_encounter.status}).
+            Queue Entry #{clinicQueue.active_encounter.queue_entry_id}. Không tự hoàn tất Encounter khi rời trang.
+          </div>
+        )}
+        {dispatchMutation.isError && (
+          <p role="alert" className="mt-3 rounded-lg bg-danger/10 p-3 text-sm text-danger">
+            {getQueueErrorMessage(dispatchMutation.error)}
+            {queueOutcomeIsRolledBack(dispatchMutation.error) && " Giao dịch đã được hủy; nếu thử lại, khóa idempotency được giữ nguyên."}
+          </p>
+        )}
+        {dispatchMutation.isSuccess && (
+          <p role="status" className="mt-3 text-sm text-success">
+            Encounter #{dispatchMutation.data.data.encounter.id} đã được xác nhận bởi API.
+          </p>
+        )}
+        {acceptMutation.isError && (
+          <p role="alert" className="mt-3 rounded-lg bg-danger/10 p-3 text-sm text-danger">
+            Không thể tiếp nhận Queue Entry #{acceptMutation.variables}: {getQueueErrorMessage(acceptMutation.error)}
+            {queueOutcomeIsRolledBack(acceptMutation.error) && " Giao dịch đã được hủy; nếu thử lại, khóa idempotency được giữ nguyên."}
+          </p>
+        )}
+        {acceptMutation.isSuccess && (
+          <p role="status" className="mt-3 text-sm text-success">
+            Encounter #{acceptMutation.data.data.encounter.id} đã được xác nhận bởi API.
+          </p>
+        )}
+        {clinicQueue && clinicQueue.queue.length === 0 && !queueLoading && !queueError && (
+          <p className="mt-4 rounded-lg bg-gray-50 p-4 text-center text-sm text-gray-500">
+            Hàng đợi hôm nay đang trống.
+          </p>
+        )}
+        {!!clinicQueue?.queue.length && !queueError && (
+          <ul className="mt-4 space-y-2">
+            {clinicQueue.queue.map((entry) => {
+              const status = QUEUE_STATUS_LABEL[entry.encounter_status ?? entry.status] ?? {
+                label: entry.encounter_status ?? entry.status,
+                cls: "bg-gray-100 text-gray-600",
+              };
+              const isActive = clinicQueue.active_encounter?.id === entry.encounter_id;
+              return (
+                <li key={entry.id} className="rounded-xl border border-gray-100 bg-gray-50 p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-gray-900">
+                        #{entry.queue_number} · {entry.full_name || `Bệnh nhân #${entry.patient_id}`}
+                      </p>
+                      <p className="mt-1 text-xs text-gray-500">
+                        {entry.appointment_id === null ? "Walk-in" : `Lịch hẹn #${entry.appointment_id}`}
+                        {" · "}Bác sĩ #{entry.doctor_id}
+                        {" · "}Phòng {entry.room_snapshot?.trim() || "chưa được chỉ định"}
+                      </p>
+                      <p className="mt-1 text-xs text-gray-500">Queue Entry #{entry.id}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${status.cls}`}>{status.label}</span>
+                      {entry.status === "called" && (
+                        <button
+                          type="button"
+                          onClick={() => { if (beginQueueOperation()) acceptMutation.mutate(entry.id); }}
+                          disabled={
+                            acceptMutation.isPending ||
+                            dispatchMutation.isPending ||
+                            !!clinicQueue.active_encounter ||
+                            !!queueError ||
+                            verification.required ||
+                            queueLoading ||
+                            queueFetching
+                          }
+                          className="rounded-lg bg-success px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {acceptMutation.isPending && acceptMutation.variables === entry.id ? "Đang tiếp nhận..." : "Tiếp nhận"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {isActive && (
+                    <p className="mt-2 text-xs font-medium text-primary">Encounter đang hoạt động cho Queue Entry này.</p>
+                  )}
+                  {entry.encounter_id !== null && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEncounterId(entry.encounter_id)}
+                      className="mt-2 text-xs font-semibold text-primary underline"
+                    >
+                      Mở hồ sơ lượt khám #{entry.encounter_id}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
+
+      {activeEncounterId !== null && (
+        <DoctorEncounterWorkspace
+          key={activeEncounterId}
+          encounterId={activeEncounterId}
+          serviceDate={today}
+        />
+      )}
 
       <section className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
         <div className="flex flex-col gap-3 sm:flex-row">
@@ -387,16 +606,6 @@ export default function DoctorTodayAppointments() {
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                {["confirmed", "late"].includes(selected.status) && (
-                  <button
-                    onClick={() => checkInMutation.mutate(selected.id)}
-                    disabled={checkInMutation.isPending}
-                    className="flex items-center gap-1.5 rounded-lg bg-success px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
-                  >
-                    {checkInMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                    Xác nhận bệnh nhân đã đến
-                  </button>
-                )}
                 {selected.status === "completed" && selected.medical_record && !selected.medical_record.is_published && (
                   <button
                     onClick={() => publishMutation.mutate(selected.medical_record!.id)}
@@ -441,10 +650,6 @@ export default function DoctorTodayAppointments() {
               <p className="text-sm text-gray-700 bg-gray-50 rounded-lg p-3">{selected.patient_note || "Không có ghi chú."}</p>
             </div>
           </div>
-
-          {checkInMutation.isError && (
-            <p role="alert" className="text-sm text-danger">Không thể xác nhận bệnh nhân đã đến. Lịch có thể đã được cập nhật, vui lòng tải lại.</p>
-          )}
 
           {["checked_in", "in_progress"].includes(selected.status) && !selected.medical_record && (
           <form
@@ -801,6 +1006,39 @@ export default function DoctorTodayAppointments() {
       )}
     </div>
   );
+}
+
+function getQueueErrorMessage(error: unknown): string {
+  if (!isAxiosError<{ error?: unknown }>(error)) {
+    return "Không thể hoàn tất thao tác hàng đợi.";
+  }
+
+  const message = error.response?.data?.error;
+  if (typeof message === "string" && message.trim()) return message;
+
+  switch (error.response?.status) {
+    case 401:
+      return "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.";
+    case 403:
+      return "Tài khoản hiện không có quyền truy cập hoặc tiếp nhận hàng đợi này.";
+    case 409:
+      return "Trạng thái hàng đợi đã thay đổi hoặc đang có Encounter hoạt động. Hãy làm mới hàng đợi.";
+    default:
+      return "Không thể tải hoặc cập nhật hàng đợi.";
+  }
+}
+
+function queueOutcomeIsRolledBack(error: unknown): boolean {
+  return isAxiosError<{ transaction_outcome?: unknown }>(error)
+    && error.response?.data?.transaction_outcome === "ROLLED_BACK";
+}
+
+function queueOutcomeIsUncertain(error: unknown): boolean {
+  if (!isAxiosError<{ transaction_outcome?: unknown }>(error) || !error.response) return true;
+  const outcome = error.response.data?.transaction_outcome;
+  if (outcome === "ROLLED_BACK") return false;
+  if (outcome !== undefined) return true;
+  return error.response.status >= 500;
 }
 
 function InfoBox({ label, value }: { label: string; value: string }) {

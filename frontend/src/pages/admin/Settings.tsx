@@ -1,9 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Loader2 } from "lucide-react";
 import { api } from "../../services/api";
 import type { ClinicSettings, PermissionRole, AuditLog } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 type Tab = "general" | "clinic" | "permissions" | "logs";
 
@@ -39,7 +40,7 @@ export default function AdminSettings() {
 
 function useSettings() {
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery({
+  const query = useQuery({
     queryKey: ["admin", "settings"],
     queryFn: async () => (await api.get<{ settings: ClinicSettings }>("/admin/settings")).data.settings,
   });
@@ -49,44 +50,61 @@ function useSettings() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin", "settings"] }),
   });
 
-  return { data, isLoading, saveMutation };
+  return { ...query, saveMutation };
 }
 
 function GeneralSettingsTab() {
-  const { data, isLoading, saveMutation } = useSettings();
+  const { data, isLoading, isError, error, refetch, saveMutation } = useSettings();
   const [form, setForm] = useState<Partial<ClinicSettings>>({});
   const [saved, setSaved] = useState(false);
+  const currentForm = { ...data, ...form };
 
-  useEffect(() => {
-    if (data) setForm(data);
-  }, [data]);
+  function updateForm(values: Partial<ClinicSettings>) {
+    setForm((current) => ({ ...current, ...values }));
+    setSaved(false);
+  }
 
-  function handleSave() {
+  function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const opening = currentForm.opening_time?.slice(0, 5) ?? "";
+    const closing = currentForm.closing_time?.slice(0, 5) ?? "";
+    if (!opening || !closing || opening >= closing || Object.keys(form).length === 0) return;
     saveMutation.mutate(form, { onSuccess: () => setSaved(true) });
   }
 
-  if (isLoading || !form) return <div className="skeleton h-64 w-full rounded-2xl" />;
+  if (isLoading) return <div role="status" className="skeleton h-64 w-full rounded-2xl" />;
+  if (isError || !data) return (
+    <div role="alert" className="max-w-2xl rounded-lg bg-danger/10 px-4 py-3 text-sm text-danger">
+      {getApiErrorMessage(error, "Không thể tải cài đặt phòng khám.")}
+      <button type="button" onClick={() => void refetch()} className="ml-2 underline">Thử lại</button>
+    </div>
+  );
 
   return (
-    <div className="bg-white rounded-2xl border border-gray-100 p-5 max-w-2xl space-y-6">
+    <form onSubmit={handleSave} className="bg-white rounded-2xl border border-gray-100 p-5 max-w-2xl space-y-6">
       {saved && <p className="text-sm text-success bg-success/10 rounded-lg px-3 py-2">Đã lưu cài đặt.</p>}
+      {saveMutation.error && <p role="alert" className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">{getApiErrorMessage(saveMutation.error, "Không thể lưu cài đặt.")}</p>}
 
       <div>
         <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Cài đặt hoạt động</p>
         <div className="grid sm:grid-cols-2 gap-4">
-          <Field label="Giờ mở cửa" type="time" value={form.opening_time?.slice(0, 5) ?? ""} onChange={(v) => setForm((f) => ({ ...f, opening_time: v }))} />
-          <Field label="Giờ đóng cửa" type="time" value={form.closing_time?.slice(0, 5) ?? ""} onChange={(v) => setForm((f) => ({ ...f, closing_time: v }))} />
+          <Field label="Giờ mở cửa" type="time" required value={currentForm.opening_time?.slice(0, 5) ?? ""} onChange={(v) => updateForm({ opening_time: v })} />
+          <Field label="Giờ đóng cửa" type="time" required value={currentForm.closing_time?.slice(0, 5) ?? ""} onChange={(v) => updateForm({ closing_time: v })} />
+          {openingTimeInvalid(currentForm.opening_time, currentForm.closing_time) && <p role="alert" className="text-sm text-danger sm:col-span-2">Giờ đóng cửa phải sau giờ mở cửa trong cùng ngày.</p>}
           <Field
             label="Số bệnh nhân tối đa / ngày"
             type="number"
-            value={String(form.max_patients_per_day ?? "")}
-            onChange={(v) => setForm((f) => ({ ...f, max_patients_per_day: Number(v) }))}
+            min={1}
+            max={10000}
+            required
+            value={String(currentForm.max_patients_per_day ?? "")}
+            onChange={(v) => updateForm({ max_patients_per_day: v === "" ? undefined : Number(v) })}
           />
           <div>
             <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">Thời gian khám mặc định (phút)</label>
             <select
-              value={form.default_slot_duration_minutes ?? 30}
-              onChange={(e) => setForm((f) => ({ ...f, default_slot_duration_minutes: Number(e.target.value) }))}
+              value={currentForm.default_slot_duration_minutes ?? 30}
+              onChange={(e) => updateForm({ default_slot_duration_minutes: Number(e.target.value) })}
               className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
             >
               {[15, 20, 30, 45, 60].map((m) => (
@@ -100,59 +118,81 @@ function GeneralSettingsTab() {
       <div>
         <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Đặt lịch trực tuyến</p>
         <div className="space-y-1">
-          <Toggle label="Cho phép bệnh nhân đặt lịch trực tuyến" checked={!!form.allow_online_booking} onChange={(v) => setForm((f) => ({ ...f, allow_online_booking: v }))} />
-          <Toggle label="Yêu cầu admin xác nhận lịch đặt" checked={!!form.require_admin_approval} onChange={(v) => setForm((f) => ({ ...f, require_admin_approval: v }))} />
-          <Toggle label="Gửi email xác nhận tự động" checked={!!form.auto_email_confirmation} onChange={(v) => setForm((f) => ({ ...f, auto_email_confirmation: v }))} />
+          <Toggle label="Cho phép bệnh nhân đặt lịch trực tuyến" checked={!!currentForm.allow_online_booking} onChange={(v) => updateForm({ allow_online_booking: v })} />
+          <Toggle label="Yêu cầu admin xác nhận lịch đặt" checked={!!currentForm.require_admin_approval} onChange={(v) => updateForm({ require_admin_approval: v })} />
+          <Toggle label="Gửi email xác nhận tự động" checked={!!currentForm.auto_email_confirmation} onChange={(v) => updateForm({ auto_email_confirmation: v })} />
           <p className="text-xs text-gray-500">Nhắc lịch qua SMS chưa khả dụng vì phòng khám chưa kết nối nhà cung cấp SMS.</p>
         </div>
       </div>
 
       <button
-        onClick={handleSave}
-        disabled={saveMutation.isPending}
+        type="submit"
+        disabled={saveMutation.isPending || Object.keys(form).length === 0 || openingTimeInvalid(currentForm.opening_time, currentForm.closing_time)}
         className="flex items-center gap-2 bg-primary text-white text-sm font-medium px-5 py-2.5 rounded-lg disabled:opacity-60"
       >
         {saveMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
         Lưu thay đổi
       </button>
-    </div>
+    </form>
   );
 }
 
 function ClinicInfoTab() {
-  const { data, isLoading, saveMutation } = useSettings();
+  const { data, isLoading, isError, error, refetch, saveMutation } = useSettings();
   const [form, setForm] = useState<Partial<ClinicSettings>>({});
   const [saved, setSaved] = useState(false);
+  const currentForm = { ...data, ...form };
 
-  useEffect(() => {
-    if (data) setForm(data);
-  }, [data]);
-
-  if (isLoading) return <div className="skeleton h-64 w-full rounded-2xl" />;
+  if (isLoading) return <div role="status" className="skeleton h-64 w-full rounded-2xl" />;
+  if (isError || !data) return (
+    <div role="alert" className="max-w-2xl rounded-lg bg-danger/10 px-4 py-3 text-sm text-danger">
+      {getApiErrorMessage(error, "Không thể tải thông tin phòng khám.")}
+      <button type="button" onClick={() => void refetch()} className="ml-2 underline">Thử lại</button>
+    </div>
+  );
 
   return (
-    <div className="bg-white rounded-2xl border border-gray-100 p-5 max-w-2xl space-y-4">
+    <form
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        const clinicName = (form.clinic_name ?? data.clinic_name).trim();
+        const clinicEmail = form.clinic_email?.trim() ?? data.clinic_email ?? "";
+        if (!clinicName || clinicName.length > 255 || (clinicEmail !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clinicEmail))) return;
+        const payload: Partial<ClinicSettings> = {};
+        if (form.clinic_name !== undefined) payload.clinic_name = form.clinic_name.trim();
+        if (form.clinic_address !== undefined) payload.clinic_address = form.clinic_address.trim();
+        if (form.clinic_phone !== undefined) payload.clinic_phone = form.clinic_phone.trim();
+        if (form.clinic_email !== undefined) payload.clinic_email = form.clinic_email.trim();
+        if (Object.keys(payload).length === 0) return;
+        saveMutation.mutate(payload, { onSuccess: () => setSaved(true) });
+      }}
+      className="bg-white rounded-2xl border border-gray-100 p-5 max-w-2xl space-y-4"
+    >
       {saved && <p className="text-sm text-success bg-success/10 rounded-lg px-3 py-2">Đã lưu thông tin phòng khám.</p>}
-      <Field label="Tên phòng khám" value={form.clinic_name ?? ""} onChange={(v) => setForm((f) => ({ ...f, clinic_name: v }))} />
-      <Field label="Địa chỉ" value={form.clinic_address ?? ""} onChange={(v) => setForm((f) => ({ ...f, clinic_address: v }))} />
+      {saveMutation.error && <p role="alert" className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">{getApiErrorMessage(saveMutation.error, "Không thể lưu thông tin phòng khám.")}</p>}
+      <Field label="Tên phòng khám" required maxLength={255} value={currentForm.clinic_name ?? ""} onChange={(v) => { setForm((f) => ({ ...f, clinic_name: v })); setSaved(false); }} />
+      <Field label="Địa chỉ" maxLength={255} value={currentForm.clinic_address ?? ""} onChange={(v) => { setForm((f) => ({ ...f, clinic_address: v })); setSaved(false); }} />
       <div className="grid sm:grid-cols-2 gap-4">
-        <Field label="Số điện thoại" value={form.clinic_phone ?? ""} onChange={(v) => setForm((f) => ({ ...f, clinic_phone: v }))} />
-        <Field label="Email liên hệ" value={form.clinic_email ?? ""} onChange={(v) => setForm((f) => ({ ...f, clinic_email: v }))} />
+        <Field label="Số điện thoại" maxLength={20} value={currentForm.clinic_phone ?? ""} onChange={(v) => { setForm((f) => ({ ...f, clinic_phone: v })); setSaved(false); }} />
+        <Field label="Email liên hệ" type="email" maxLength={255} value={currentForm.clinic_email ?? ""} onChange={(v) => { setForm((f) => ({ ...f, clinic_email: v })); setSaved(false); }} />
       </div>
+      {((form.clinic_name ?? data.clinic_name).trim() === "" || (form.clinic_name ?? data.clinic_name).length > 255) && <p role="alert" className="text-sm text-danger">Tên phòng khám là bắt buộc và tối đa 255 ký tự.</p>}
+      {((form.clinic_email ?? data.clinic_email ?? "").trim() !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((form.clinic_email ?? data.clinic_email ?? "").trim())) && <p role="alert" className="text-sm text-danger">Email liên hệ không hợp lệ.</p>}
       <button
-        onClick={() => saveMutation.mutate(form, { onSuccess: () => setSaved(true) })}
-        disabled={saveMutation.isPending}
+        type="submit"
+        disabled={saveMutation.isPending || Object.keys(form).length === 0 || (form.clinic_name ?? data.clinic_name).trim() === "" || ((form.clinic_email ?? data.clinic_email ?? "").trim() !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((form.clinic_email ?? data.clinic_email ?? "").trim()))}
         className="flex items-center gap-2 bg-primary text-white text-sm font-medium px-5 py-2.5 rounded-lg disabled:opacity-60"
       >
         {saveMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
         Lưu thay đổi
       </button>
-    </div>
+    </form>
   );
 }
 
 function PermissionsTab() {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin", "settings", "permissions"],
     queryFn: async () => (await api.get<{ roles: PermissionRole[] }>("/admin/settings/permissions")).data.roles,
   });
@@ -163,6 +203,7 @@ function PermissionsTab() {
         Số lượng tài khoản thật theo từng vai trò. Tạo vai trò tùy chỉnh mới chưa được hỗ trợ trong bản demo này.
       </p>
       {isLoading && <div className="skeleton h-40 w-full rounded-2xl" />}
+      {isError && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{getApiErrorMessage(error, "Không thể tải thông tin quyền.")}<button type="button" onClick={() => void refetch()} className="ml-2 underline">Thử lại</button></p>}
       {data?.map((r) => (
         <div key={r.key} className="bg-white rounded-2xl border border-gray-100 p-4 flex items-center justify-between gap-3">
           <div>
@@ -177,7 +218,7 @@ function PermissionsTab() {
 }
 
 function AuditLogsTab() {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin", "settings", "audit-logs"],
     queryFn: async () => (await api.get<{ logs: AuditLog[] }>("/admin/settings/audit-logs")).data.logs,
   });
@@ -193,6 +234,7 @@ function AuditLogsTab() {
   return (
     <div className="bg-white rounded-2xl border border-gray-100 divide-y divide-gray-100">
       {isLoading && <div className="p-5"><div className="skeleton h-40 w-full" /></div>}
+      {isError && <p role="alert" className="m-4 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{getApiErrorMessage(error, "Không thể tải nhật ký hệ thống.")}<button type="button" onClick={() => void refetch()} className="ml-2 underline">Thử lại</button></p>}
       {data?.map((log) => (
         <div key={log.id} className="p-4 flex items-center justify-between gap-3">
           <div>
@@ -212,11 +254,34 @@ function AuditLogsTab() {
   );
 }
 
-function Field({ label, value, onChange, type = "text" }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
+function openingTimeInvalid(opening?: string, closing?: string) {
+  return !opening || !closing || opening.slice(0, 5) >= closing.slice(0, 5);
+}
+
+function Field({
+  label,
+  value,
+  onChange,
+  type = "text",
+  required = false,
+  min,
+  max,
+  maxLength,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  type?: string;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  maxLength?: number;
+}) {
+  const id = `settings-${label.toLocaleLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   return (
     <div>
-      <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">{label}</label>
-      <input type={type} value={value} onChange={(e) => onChange(e.target.value)} className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm" />
+      <label htmlFor={id} className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">{label}</label>
+      <input id={id} type={type} required={required} min={min} max={max} maxLength={maxLength} value={value} onChange={(e) => onChange(e.target.value)} className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm" />
     </div>
   );
 }
@@ -226,6 +291,8 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
     <div className="flex items-center justify-between py-2">
       <span className="text-sm text-gray-700">{label}</span>
       <button
+        type="button"
+        aria-pressed={checked}
         onClick={() => onChange(!checked)}
         className={`w-10 h-6 rounded-full relative transition-colors ${checked ? "bg-primary" : "bg-gray-200"}`}
       >

@@ -8,6 +8,7 @@ use Cake\I18n\FrozenTime;
 use Cake\I18n\FrozenDate;
 use App\Service\AppointmentNotificationService;
 use App\Service\InAppNotificationService;
+use RuntimeException;
 
 /**
  * Hồ sơ bệnh án. Chỉ hiển thị cho bệnh nhân khi bác sĩ đã publish (is_published=true),
@@ -24,14 +25,27 @@ class MedicalRecordsController extends AppController
             ->firstOrFail();
 
         $records = $this->fetchTable('MedicalRecords')->find()
-            ->contain(['Appointments.Specialties', 'Doctors.DoctorProfiles'])
-            ->matching('Appointments', function ($q) use ($patient) {
-                return $q->where(['Appointments.patient_id' => $patient->id]);
-            })
+            ->contain([
+                'Appointments.Specialties',
+                'Encounters.QueueEntries',
+                'Doctors.DoctorProfiles',
+            ])
+            ->leftJoinWith('Appointments')
+            ->leftJoinWith('Encounters')
+            ->where([
+                'OR' => [
+                    'Appointments.patient_id' => $patient->id,
+                    'Encounters.patient_id' => $patient->id,
+                ],
+            ])
             ->where(['MedicalRecords.is_published' => true])
             ->order(['MedicalRecords.created_at' => 'DESC'])
             ->all()
             ->toArray();
+
+        foreach ($records as $record) {
+            $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$record->id, true);
+        }
 
         return $this->respond(['medical_records' => $records]);
     }
@@ -40,21 +54,33 @@ class MedicalRecordsController extends AppController
     {
         $role = $this->currentUserRole();
         if (!in_array($role, ['patient', 'doctor', 'admin'], true)) {
+            $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$id, false);
             return $this->respondError('Bạn không có quyền xem hồ sơ bệnh án.', 403);
         }
 
         $table = $this->fetchTable("MedicalRecords");
-        $record = $table->get($id, contain: [
-            "Appointments.Patients", "Appointments.Specialties", "Doctors.DoctorProfiles",
+        $record = $table->find()
+            ->where(['MedicalRecords.id' => $id])
+            ->contain([
+            "Appointments.Patients", "Appointments.Specialties", "Encounters.Patients",
+            "Encounters.QueueEntries", "Doctors.DoctorProfiles",
             "Prescriptions.PrescriptionItems.Medications", "MedicalRecordLabResults",
-        ]);
+            ])
+            ->first();
+        if (!$record) {
+            $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$id, false);
+            return $this->respondError('Không tìm thấy hồ sơ bệnh án.', 404);
+        }
 
         if ($role === "patient") {
             $patient = $this->fetchTable("Patients")->find()->where(["user_id" => $this->currentUserId()])->first();
-            if (!$patient || (int)$record->appointment->patient_id !== (int)$patient->id) {
+            $recordPatientId = $record->appointment?->patient_id ?? $record->encounter?->patient_id;
+            if (!$patient || (int)$recordPatientId !== (int)$patient->id) {
+                $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$record->id, false);
                 return $this->respondError('Hồ sơ bệnh án không thuộc bệnh nhân đang đăng nhập.', 403);
             }
             if (!$record->is_published) {
+                $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$record->id, false);
                 return $this->respondError("Kết quả khám chưa được bác sĩ công bố.", 403);
             }
         }
@@ -63,10 +89,30 @@ class MedicalRecordsController extends AppController
                 ->where(["user_id" => $this->currentUserId()])
                 ->first();
             if (!$doctor || (int)$record->doctor_id !== (int)$doctor->id) {
+                $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$record->id, false);
                 return $this->respondError('Hồ sơ bệnh án không thuộc bác sĩ đang đăng nhập.', 403);
             }
         }
+        if ($role === 'admin') {
+            $patientId = $record->appointment?->patient_id ?? $record->encounter?->patient_id;
+            $grant = $patientId === null ? null : $this->fetchTable('AdminClinicalRecordGrants')->find()
+                ->where([
+                    'admin_user_id' => $this->currentUserId(),
+                    'patient_id' => (int)$patientId,
+                    'revoked_at IS' => null,
+                    'OR' => [
+                        'expires_at IS' => null,
+                        'expires_at >' => FrozenTime::now(),
+                    ],
+                ])
+                ->first();
+            if (!$grant) {
+                $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$record->id, false);
+                return $this->respondError('Quản trị viên chưa được cấp quyền xem hồ sơ của bệnh nhân này.', 403);
+            }
+        }
 
+        $this->logSensitiveAccess('view_medical_record', 'MedicalRecord', (int)$record->id, true);
         return $this->respond(["medical_record" => $record]);
     }
 
@@ -74,26 +120,64 @@ class MedicalRecordsController extends AppController
     public function add()
     {
         $this->requireRole(["doctor"]);
-        $doctor = $this->fetchTable("Doctors")->find()->where(["user_id" => $this->currentUserId()])->firstOrFail();
+        $doctor = $this->fetchTable("Doctors")->find()->where(["user_id" => $this->currentUserId(), "employment_status" => "active"])->firstOrFail();
 
         $data = $this->request->getData();
         $appointmentId = filter_var($data["appointment_id"] ?? null, FILTER_VALIDATE_INT);
-        if (!$appointmentId || trim((string)($data["diagnosis"] ?? "")) === "") {
-            return $this->respondError("Cần cung cấp lịch khám và chẩn đoán.", 422);
+        $encounterId = filter_var($data["encounter_id"] ?? null, FILTER_VALIDATE_INT);
+        if (trim((string)($data["diagnosis"] ?? "")) === ""
+            || (!$appointmentId && !$encounterId)
+            || ($appointmentId && $encounterId)) {
+            return $this->respondError("Cần cung cấp đúng một lịch hẹn hoặc lượt khám cùng chẩn đoán.", 422);
         }
 
         $appointmentsTable = $this->fetchTable("Appointments");
-        $appointment = $appointmentsTable->find()
-            ->where([
-                "Appointments.id" => $appointmentId,
-                "Appointments.doctor_id" => $doctor->id,
-                "Appointments.status IN" => ["checked_in", "in_progress"],
-            ])
-            ->contain(["Patients.PatientAllergies"])
-            ->first();
-        if (!$appointment) {
-            return $this->respondError("Lịch khám không tồn tại, không thuộc bác sĩ đang đăng nhập hoặc chưa bắt đầu khám.", 404);
+        $appointment = null;
+        if ($encounterId) {
+            $encounter = $this->fetchTable("Encounters")->find()
+                ->where([
+                    'Encounters.id' => $encounterId,
+                    'Encounters.doctor_id' => $doctor->id,
+                    'Encounters.status' => 'in_progress',
+                ])
+                ->contain(['CheckIns'])
+                ->first();
+            if (!$encounter) {
+                return $this->respondError("Lượt khám không tồn tại, không thuộc bác sĩ đang đăng nhập hoặc chưa bắt đầu.", 404);
+            }
+            $appointmentId = $encounter->check_in->appointment_id
+                ? (int)$encounter->check_in->appointment_id
+                : null;
+        } else {
+            $appointment = $appointmentsTable->find()
+                ->where([
+                    "Appointments.id" => $appointmentId,
+                    "Appointments.doctor_id" => $doctor->id,
+                    "Appointments.status" => "in_progress",
+                ])
+                ->first();
+            if (!$appointment) {
+                return $this->respondError("Lịch hẹn không tồn tại, không thuộc bác sĩ đang đăng nhập hoặc chưa được nhận khám.", 404);
+            }
+            $encounter = $this->fetchTable('Encounters')->find()
+                ->where([
+                    'Encounters.doctor_id' => $doctor->id,
+                    'Encounters.status' => 'in_progress',
+                    'Encounters.check_in_id IN' => $this->fetchTable('CheckIns')->find()
+                        ->select(['id'])
+                        ->where(['appointment_id' => $appointmentId]),
+                ])
+                ->first();
+            if (!$encounter) {
+                return $this->respondError("Lịch hẹn chưa được nhận thành một lượt khám.", 409);
+            }
+            $encounterId = (int)$encounter->id;
         }
+        $patientId = $appointment?->patient_id ?? $encounter->patient_id;
+        $patient = $this->fetchTable('Patients')->find()
+            ->where(['id' => $patientId])
+            ->contain(['PatientAllergies'])
+            ->firstOrFail();
 
         $prescriptionItems = $data["prescription_items"] ?? [];
         if (!is_array($prescriptionItems)) {
@@ -101,7 +185,7 @@ class MedicalRecordsController extends AppController
         }
         $prescriptionWarnings = [];
         $plannedQuantityByMedication = [];
-        $allergies = $appointment->patient->patient_allergies ?? [];
+        $allergies = $patient->patient_allergies ?? [];
         foreach ($prescriptionItems as $index => $item) {
             if (!is_array($item)) {
                 return $this->respondError("Danh sách thuốc kê đơn không hợp lệ.", 422);
@@ -220,64 +304,108 @@ class MedicalRecordsController extends AppController
 
         $table = $this->fetchTable("MedicalRecords");
         $connection = $table->getConnection();
-        $record = $connection->transactional(function () use ($table, $data, $prescriptionItems, $doctor, $appointmentId) {
-            $table->getConnection()->execute(
-                "SELECT pg_advisory_xact_lock(3, CAST(:appointment_id AS INTEGER))",
-                ["appointment_id" => $appointmentId]
-            );
-            if ($table->exists(["appointment_id" => $appointmentId])) {
-                return null;
-            }
-
-            $entity = $table->newEntity([
-                "appointment_id" => $appointmentId,
-                "doctor_id" => $doctor->id,
-                "clinical_notes" => $data["clinical_notes"] ?? null,
-                "diagnosis" => trim((string)$data["diagnosis"]),
-                "treatment_plan" => $data["treatment_plan"] ?? null,
-                "blood_pressure" => $data["blood_pressure"] ?? null,
-                "heart_rate" => ($data["heart_rate"] ?? "") !== "" ? (int)$data["heart_rate"] : null,
-                "spo2" => ($data["spo2"] ?? "") !== "" ? (int)$data["spo2"] : null,
-                "weight_at_visit" => ($data["weight_at_visit"] ?? "") !== "" ? (float)$data["weight_at_visit"] : null,
-                "advice_note" => $data["advice_note"] ?? null,
-                "follow_up_note" => $data["follow_up_note"] ?? null,
-                "is_published" => false,
-            ]);
-            $table->saveOrFail($entity);
-
-            if ($prescriptionItems !== []) {
-                $prescriptionsTable = $this->fetchTable("Prescriptions");
-                $prescription = $prescriptionsTable->newEntity([
-                    "medical_record_id" => $entity->id,
-                    "is_official" => true,
-                ]);
-                $prescriptionsTable->saveOrFail($prescription);
-
-                $itemsTable = $this->fetchTable("PrescriptionItems");
-                foreach ($prescriptionItems as $item) {
-                    $prescriptionItem = $itemsTable->newEntity([
-                        "prescription_id" => $prescription->id,
-                        "medication_id" => $item["medication_id"] ?? null,
-                        "medication_name" => trim((string)$item["medication_name"]),
-                        "dosage" => $item["dosage"] ?? null,
-                        "frequency_per_day" => $item["frequency_per_day"] ?? null,
-                        "duration_days" => $item["duration_days"] ?? null,
-                        "quantity_mode" => $item["quantity_mode"],
-                        "units_per_dose" => $item["units_per_dose"],
-                        "total_quantity" => $item["total_quantity"],
-                        "instructions" => $item["instructions"] ?? null,
-                    ]);
-                    $itemsTable->saveOrFail($prescriptionItem);
+        try {
+            $record = $connection->transactional(function () use (
+                $table,
+                $connection,
+                $data,
+                $prescriptionItems,
+                $doctor,
+                $appointmentId,
+                $encounterId,
+                $patientId
+            ) {
+                $lockedEncounter = $connection->execute(
+                    'SELECT e.doctor_id, e.patient_id, e.status, c.appointment_id
+                     FROM encounters e JOIN check_ins c ON c.id = e.check_in_id
+                     WHERE e.id = :id FOR UPDATE OF e',
+                    ['id' => $encounterId]
+                )->fetch('assoc');
+                if (!$lockedEncounter
+                    || (int)$lockedEncounter['doctor_id'] !== (int)$doctor->id
+                    || (int)$lockedEncounter['patient_id'] !== (int)$patientId
+                    || $lockedEncounter['status'] !== 'in_progress'
+                    || ($lockedEncounter['appointment_id'] === null ? null : (int)$lockedEncounter['appointment_id']) !== $appointmentId
+                ) {
+                    throw new RuntimeException('ENCOUNTER_NOT_ACTIVE');
                 }
-            }
+                $table->getConnection()->execute(
+                    "SELECT pg_advisory_xact_lock(4, CAST(:encounter_id AS INTEGER))",
+                    ["encounter_id" => $encounterId]
+                );
+                $hasExistingRecord = $table->exists(["encounter_id" => $encounterId]);
+                if (!$hasExistingRecord && $appointmentId !== null) {
+                    $hasExistingRecord = $table->exists([
+                        "appointment_id" => $appointmentId,
+                        "encounter_id IS" => null,
+                        "legacy_imported" => true,
+                    ]);
+                }
+                if ($hasExistingRecord) {
+                    return null;
+                }
 
-            return $table->find()
-                ->where(["MedicalRecords.id" => $entity->id])
-                ->contain(["Prescriptions.PrescriptionItems.Medications"])
-                ->firstOrFail();
-        });
+                $entity = $table->newEntity([
+                    "appointment_id" => $appointmentId,
+                    "encounter_id" => $encounterId,
+                    "doctor_id" => $doctor->id,
+                    "clinical_notes" => $data["clinical_notes"] ?? null,
+                    "diagnosis" => trim((string)$data["diagnosis"]),
+                    "treatment_plan" => $data["treatment_plan"] ?? null,
+                    "blood_pressure" => $data["blood_pressure"] ?? null,
+                    "heart_rate" => ($data["heart_rate"] ?? "") !== "" ? (int)$data["heart_rate"] : null,
+                    "spo2" => ($data["spo2"] ?? "") !== "" ? (int)$data["spo2"] : null,
+                    "weight_at_visit" => ($data["weight_at_visit"] ?? "") !== "" ? (float)$data["weight_at_visit"] : null,
+                    "advice_note" => $data["advice_note"] ?? null,
+                    "follow_up_note" => $data["follow_up_note"] ?? null,
+                    "is_published" => false,
+                ]);
+                $table->saveOrFail($entity, ['atomic' => false]);
+
+                if ($prescriptionItems !== []) {
+                    $prescriptionsTable = $this->fetchTable("Prescriptions");
+                    $itemsTable = $this->fetchTable("PrescriptionItems");
+                    if ($prescriptionsTable->getConnection() !== $connection || $itemsTable->getConnection() !== $connection) {
+                        throw new RuntimeException('DOMAIN_CONNECTION_MISMATCH');
+                    }
+                    $prescription = $prescriptionsTable->newEntity([
+                        "medical_record_id" => $entity->id,
+                        "is_official" => true,
+                    ]);
+                    $prescriptionsTable->saveOrFail($prescription, ['atomic' => false]);
+
+                    foreach ($prescriptionItems as $item) {
+                        $prescriptionItem = $itemsTable->newEntity([
+                            "prescription_id" => $prescription->id,
+                            "medication_id" => $item["medication_id"] ?? null,
+                            "medication_name" => trim((string)$item["medication_name"]),
+                            "dosage" => $item["dosage"] ?? null,
+                            "frequency_per_day" => $item["frequency_per_day"] ?? null,
+                            "duration_days" => $item["duration_days"] ?? null,
+                            "quantity_mode" => $item["quantity_mode"],
+                            "units_per_dose" => $item["units_per_dose"],
+                            "total_quantity" => $item["total_quantity"],
+                            "instructions" => $item["instructions"] ?? null,
+                        ]);
+                        $itemsTable->saveOrFail($prescriptionItem, ['atomic' => false]);
+                    }
+                }
+
+                $record = $table->find()
+                    ->where(["MedicalRecords.id" => $entity->id])
+                    ->contain(["Prescriptions.PrescriptionItems.Medications"])
+                    ->firstOrFail();
+                $this->logSensitiveAccess('create_medical_record', 'MedicalRecord', (int)$record->id, true, $connection);
+                return $record;
+            });
+        } catch (RuntimeException $exception) {
+            if ($exception->getMessage() !== 'ENCOUNTER_NOT_ACTIVE') {
+                throw $exception;
+            }
+            return $this->respondError("Lượt khám không còn ở trạng thái đang khám.", 409);
+        }
         if (!$record) {
-            return $this->respondError("Lịch khám đã có hồ sơ bệnh án.", 409);
+            return $this->respondError("Lượt khám đã có hồ sơ bệnh án.", 409);
         }
 
         return $this->respond([
@@ -290,29 +418,171 @@ class MedicalRecordsController extends AppController
     public function publish($id)
     {
         $this->requireRole(["doctor"]);
-        $doctor = $this->fetchTable("Doctors")->find()->where(["user_id" => $this->currentUserId()])->firstOrFail();
-        $table = $this->fetchTable("MedicalRecords");
-        $record = $table->find()
-            ->where(["id" => $id, "doctor_id" => $doctor->id])
+
+        $doctor = $this->fetchTable("Doctors")->find()
+            ->where([
+                "user_id" => $this->currentUserId(),
+                "employment_status" => "active",
+            ])
             ->firstOrFail();
-        $appointment = $this->fetchTable("Appointments")->get($record->appointment_id);
-        if ($appointment->status !== "completed") {
-            return $this->respondError("Chỉ có thể công bố kết quả sau khi hoàn thành lịch khám.", 422);
-        }
-        if (!$record->is_published) {
-            $record->is_published = true;
-            $record->published_at = FrozenTime::now();
-            $table->saveOrFail($record);
-            (new AppointmentNotificationService())->queueResultReady((int)$record->appointment_id);
-            (new InAppNotificationService())->notifyAppointmentPatient(
-                (int)$record->appointment_id,
-                'result_ready',
-                'Kết quả khám đã sẵn sàng',
-                'Bác sĩ đã công bố kết quả khám. Bạn có thể xem trong hồ sơ bệnh án.'
+
+        $table = $this->fetchTable("MedicalRecords");
+        $connection = $table->getConnection();
+
+        // Chỉ lấy thông tin tham chiếu; trạng thái sẽ được kiểm tra lại
+        // sau khi khóa các bản ghi bên trong transaction.
+        $recordReference = $table->find()
+            ->select(['id', 'encounter_id', 'appointment_id'])
+            ->where([
+                'id' => $id,
+                'doctor_id' => $doctor->id,
+            ])
+            ->firstOrFail();
+
+        $recordId = (int)$recordReference->id;
+        $encounterId = $recordReference->encounter_id !== null
+            ? (int)$recordReference->encounter_id
+            : null;
+        $appointmentId = $recordReference->appointment_id !== null
+            ? (int)$recordReference->appointment_id
+            : null;
+
+        $publishResult = $connection->transactional(function () use (
+            $table,
+            $connection,
+            $doctor,
+            $recordId,
+            $encounterId,
+            $appointmentId
+        ): ?array {
+            $lockedEncounter = null;
+
+            // Giữ thứ tự khóa encounter -> medical_record.
+            if ($encounterId !== null) {
+                $lockedEncounter = $connection->execute(
+                    'SELECT e.id, e.doctor_id, e.status, c.appointment_id
+                    FROM encounters e
+                    JOIN check_ins c ON c.id = e.check_in_id
+                    WHERE e.id = :id
+                    FOR UPDATE OF e',
+                    ['id' => $encounterId]
+                )->fetch('assoc');
+
+                if (
+                    !$lockedEncounter
+                    || (int)$lockedEncounter['doctor_id'] !== (int)$doctor->id
+                    || $lockedEncounter['status'] !== 'completed'
+                ) {
+                    return null;
+                }
+            }
+
+            // Hồ sơ luôn được khóa trước khi cập nhật.
+            $lockedRecord = $connection->execute(
+                'SELECT id, doctor_id, encounter_id, appointment_id, record_status
+                FROM medical_records
+                WHERE id = :id
+                FOR UPDATE',
+                ['id' => $recordId]
+            )->fetch('assoc');
+
+            if (
+                !$lockedRecord
+                || (int)$lockedRecord['doctor_id'] !== (int)$doctor->id
+                || ($lockedRecord['encounter_id'] === null ? null : (int)$lockedRecord['encounter_id']) !== $encounterId
+                || ($lockedRecord['appointment_id'] === null ? null : (int)$lockedRecord['appointment_id']) !== $appointmentId
+                || $lockedRecord['record_status'] !== 'confirmed'
+            ) {
+                return null;
+            }
+
+            if ($lockedEncounter !== null) {
+                $encounterAppointmentId = $lockedEncounter['appointment_id'] !== null
+                    ? (int)$lockedEncounter['appointment_id']
+                    : null;
+
+                if ($encounterAppointmentId !== $appointmentId) {
+                    return null;
+                }
+            } elseif ($appointmentId === null) {
+                return null;
+            }
+
+            // Khóa appointment sau encounter và medical_record.
+            if ($appointmentId !== null) {
+                $lockedAppointment = $connection->execute(
+                    'SELECT id, doctor_id, status
+                    FROM appointments
+                    WHERE id = :id
+                    FOR UPDATE',
+                    ['id' => $appointmentId]
+                )->fetch('assoc');
+
+                if (
+                    !$lockedAppointment
+                    || (int)$lockedAppointment['doctor_id'] !== (int)$doctor->id
+                    || $lockedAppointment['status'] !== 'completed'
+                ) {
+                    return null;
+                }
+            }
+
+            // Lấy entity mới sau khi đã khóa bản ghi.
+            $record = $table->get($recordId);
+
+            if (!$record->is_published) {
+                $record->is_published = true;
+                $record->published_at = FrozenTime::now();
+
+                $table->saveOrFail($record, ['atomic' => false]);
+            }
+
+            $this->logSensitiveAccess(
+                'publish_medical_record',
+                'MedicalRecord',
+                $recordId,
+                true,
+                $connection
+            );
+
+            return [
+                'appointment_id' => $appointmentId,
+            ];
+        });
+
+        if ($publishResult === null) {
+            return $this->respondError(
+                "Chỉ có thể công bố kết quả sau khi hoàn thành lượt khám.",
+                422
             );
         }
 
-        return $this->respond(["message" => "Đã công bố kết quả khám cho bệnh nhân."]);
+        $appointmentId = $publishResult['appointment_id'];
+
+        if ($appointmentId !== null) {
+            (new AppointmentNotificationService())->queueResultReady(
+                $appointmentId
+            );
+
+            $notificationDelivered = (new InAppNotificationService())->notifyAppointmentPatient(
+                $appointmentId,
+                'result_ready',
+                'Kết quả khám đã sẵn sàng',
+                'Bác sĩ đã công bố kết quả khám. Bạn có thể xem trong hồ sơ bệnh án.',
+                'medical-record:result-ready:' . $recordId
+            );
+
+            if (!$notificationDelivered) {
+                return $this->respondError(
+                    'Hồ sơ đã được công bố nhưng thông báo trong ứng dụng chưa được ghi nhận. Vui lòng thử lại.',
+                    503
+                );
+            }
+        }
+
+        return $this->respond([
+            "message" => "Đã công bố kết quả khám cho bệnh nhân.",
+        ]);
     }
 
     private function formatMedicineQuantity(float $quantity): string

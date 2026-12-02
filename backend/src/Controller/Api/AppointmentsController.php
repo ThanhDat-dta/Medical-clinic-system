@@ -5,10 +5,12 @@ namespace App\Controller\Api;
 
 use App\Controller\AppController;
 use App\Service\AppointmentService;
-use App\Service\AppointmentNotificationService;
-use App\Service\ClinicQueueService;
+use App\Service\ClinicTransactionOutcomeException;
+use App\Service\ClinicOperationsService;
+use App\Service\ClinicOperationsGateway;
 use App\Service\InAppNotificationService;
 use Cake\I18n\FrozenTime;
+use Cake\Event\EventInterface;
 use RuntimeException;
 
 /**
@@ -19,13 +21,22 @@ use RuntimeException;
 class AppointmentsController extends AppController
 {
     private AppointmentService $appointmentService;
-    private AppointmentNotificationService $notificationService;
 
     public function initialize(): void
     {
         parent::initialize();
         $this->appointmentService = new AppointmentService();
-        $this->notificationService = new AppointmentNotificationService();
+    }
+
+    public function beforeFilter(EventInterface $event)
+    {
+        parent::beforeFilter($event);
+        $this->requireActiveDoctor();
+    }
+
+    protected function createClinicOperationsService(): ClinicOperationsGateway
+    {
+        return new ClinicOperationsService();
     }
 
     /** Bệnh nhân xem lịch khám của chính mình */
@@ -69,7 +80,9 @@ class AppointmentsController extends AppController
                 'Patients.PatientMedicalHistory',
                 'Patients.PatientMedications',
                 'Specialties',
-                'MedicalRecords.Prescriptions.PrescriptionItems.Medications',
+                'MedicalRecords' => static fn($query) => $query
+                    ->where(['MedicalRecords.doctor_id' => $doctor->id])
+                    ->contain(['Prescriptions.PrescriptionItems.Medications']),
             ])
             ->order(['Appointments.scheduled_at' => 'ASC']);
 
@@ -102,7 +115,8 @@ class AppointmentsController extends AppController
         }
 
         return $this->respond([
-            'queue' => (new ClinicQueueService())->queueForDoctor((int)$doctor->id, $date),
+            'queue' => (new ClinicOperationsService())->queue($date, (int)$doctor->id, null),
+            'date' => $date,
         ]);
     }
 
@@ -117,14 +131,44 @@ class AppointmentsController extends AppController
             return $this->respondError('Ngày cần xem không hợp lệ.', 422);
         }
 
+        $key = trim($this->request->getHeaderLine('Idempotency-Key'));
+        if ($key === '') {
+            return $this->respondError(
+                'Thiếu hoặc sai khóa Idempotency-Key.',
+                422
+            );
+        }
         try {
-            return $this->respond((new ClinicQueueService())->dispatchNext((int)$doctor->id, $date));
+            $result = (new ClinicOperationsService())->acceptNextQueueEntry(
+                (int)$doctor->id,
+                $date,
+                $this->currentUserId(),
+                $key,
+                $this->request->clientIp()
+            );
+            $operations = new ClinicOperationsService();
+            return $this->respond([
+                'encounter' => $operations->encounter((int)$result['id'], (int)$doctor->id),
+                'queue' => $operations->queue($date, (int)$doctor->id, null),
+            ]);
         } catch (RuntimeException $e) {
-            if ($e->getMessage() === 'EXAM_IN_PROGRESS') {
+            if ($e instanceof ClinicTransactionOutcomeException
+                && ($e->outcome !== ClinicTransactionOutcomeException::ROLLED_BACK
+                    || $e->getMessage() === ClinicTransactionOutcomeException::BEGIN_FAILED)
+            ) {
+                return $this->respondTransactionOutcome($e);
+            }
+            if ($e->getMessage() === 'ENCOUNTER_IN_PROGRESS') {
                 return $this->respondError('Hoàn thành ca khám hiện tại trước khi gọi bệnh nhân tiếp theo.', 409);
             }
             if ($e->getMessage() === 'NO_PATIENT_READY') {
-                return $this->respondError('Chưa có bệnh nhân check-in đến lượt khám.', 409);
+                return $this->respondError('Chưa có bệnh nhân được gọi trong hàng đợi.', 409);
+            }
+            if ($e->getMessage() === 'IDEMPOTENCY_KEY_REUSED') {
+                return $this->respondError('Khóa Idempotency-Key đã được dùng cho yêu cầu khác.', 409);
+            }
+            if ($e->getMessage() === 'LEGACY_IDEMPOTENCY_UNVERIFIABLE') {
+                return $this->respondError('Không thể xác minh an toàn yêu cầu cũ.', 409);
             }
             throw $e;
         }
@@ -146,8 +190,30 @@ class AppointmentsController extends AppController
 
     public function view($id)
     {
-        $appointment = $this->fetchTable('Appointments')->get($id, contain: ['Doctors.DoctorProfiles', 'Patients', 'Specialties', 'MedicalRecords']);
+        $this->requireRole(['patient', 'doctor', 'receptionist', 'admin']);
+        $contain = ['Doctors.DoctorProfiles', 'Patients', 'Specialties'];
+        if ($this->currentUserRole() === 'patient') {
+            $contain['MedicalRecords'] = static fn($query) => $query->where(['MedicalRecords.is_published' => true]);
+        } elseif ($this->currentUserRole() === 'doctor') {
+            $doctor = $this->fetchTable('Doctors')->find()
+                ->where(['user_id' => $this->currentUserId(), 'employment_status' => 'active'])
+                ->firstOrFail();
+            $contain['MedicalRecords'] = static fn($query) => $query->where(['MedicalRecords.doctor_id' => $doctor->id]);
+        }
+        $appointment = $this->fetchTable('Appointments')->get(
+            $id,
+            contain: $contain
+        );
         $this->assertOwnership($appointment);
+        if ($this->currentUserRole() === 'admin') {
+            $appointment->doctor_visit_note = null;
+        }
+        if ($this->currentUserRole() === 'receptionist') {
+            $appointment->patient_note = null;
+            $appointment->admin_note = null;
+            $appointment->cancel_reason = null;
+            $appointment->doctor_visit_note = null;
+        }
 
         return $this->respond(['appointment' => $appointment]);
     }
@@ -176,13 +242,15 @@ class AppointmentsController extends AppController
         }
 
         $data['patient_id'] = $patient->id;
-
-        // Lưu thật thông tin bệnh nhân điền ở bước "Thông tin" vào hồ sơ,
-        // thay vì chỉ hiển thị trên giao diện rồi bỏ đi.
-        $this->updatePatientProfileFromBookingForm($patient, $data);
+        $idempotencyKey = $this->request->getHeaderLine('Idempotency-Key');
+        $idempotencyKey = $idempotencyKey !== '' ? $idempotencyKey : null;
 
         try {
-            $appointment = $this->appointmentService->bookAppointment($data);
+            $appointment = $this->appointmentService->bookAppointment(
+                $data,
+                $idempotencyKey,
+                $this->currentUserId()
+            );
         } catch (RuntimeException $e) {
             if ($e->getMessage() === 'SLOT_TAKEN') {
                 $suggestions = $this->appointmentService->findAvailableSlots(
@@ -220,50 +288,22 @@ class AppointmentsController extends AppController
             if ($e->getMessage() === 'SLOT_HOLD_EXPIRED') {
                 return $this->respondError('Thời gian giữ chỗ đã hết. Vui lòng chọn lại khung giờ.', 409);
             }
+            if ($e->getMessage() === 'IDEMPOTENCY_KEY_REUSED') {
+                return $this->respondError('Idempotency-Key đã được dùng cho một yêu cầu đặt lịch khác.', 409);
+            }
+            if ($e->getMessage() === 'INVALID_IDEMPOTENCY_KEY') {
+                return $this->respondError('Idempotency-Key không hợp lệ.', 422);
+            }
 
             return $this->respondError('Không thể đặt lịch: ' . $e->getMessage(), 422);
         } catch (\InvalidArgumentException $e) {
             return $this->respondError('Ngày giờ đặt lịch không hợp lệ.', 422);
         }
 
-        $notifications = new InAppNotificationService();
-        $notificationsDelivered = true;
-        if ($appointment['status'] === 'pending') {
-            $notificationsDelivered = $notifications->notifyRoles(
-                ['admin'],
-                'appointment_requires_approval',
-                'Có lịch hẹn mới cần xác nhận',
-                sprintf('Lịch hẹn #%d đang chờ xác nhận.', $appointment['id'])
-            ) && $notificationsDelivered;
-            $notificationsDelivered = $notifications->notifyUser(
-                $this->currentUserId(),
-                'appointment_pending',
-                'Lịch hẹn đang chờ xác nhận',
-                'Phòng khám sẽ thông báo khi lịch hẹn được xác nhận.'
-            ) && $notificationsDelivered;
-        } else {
-            $notificationsDelivered = $notifications->notifyUser(
-                $this->currentUserId(),
-                'appointment_confirmed',
-                'Đặt lịch thành công',
-                sprintf('Lịch hẹn lúc %s đã được xác nhận.', (string)$appointment['scheduled_at'])
-            ) && $notificationsDelivered;
-        }
-        $notificationsDelivered = $notifications->notifyAppointmentDoctor(
-            (int)$appointment['id'],
-            'appointment_booked',
-            'Có lịch khám mới',
-            sprintf('Lịch khám #%d đã được đặt.', $appointment['id'])
-        ) && $notificationsDelivered;
-        if ($appointment['status'] === 'confirmed' &&
-            $this->fetchTable('ClinicSettings')->find()->firstOrFail()->auto_email_confirmation) {
-            $this->notificationService->queueConfirmation((int)$appointment['id']);
-        }
+        unset($appointment['_idempotent_replay']);
         return $this->respond([
             'appointment' => $appointment,
-            'notification_warning' => $notificationsDelivered
-                ? null
-                : 'Lịch đã được đặt, nhưng có thể một số thông báo chưa được gửi.',
+            'notification_status' => 'queued',
         ], 201);
     }
 
@@ -317,15 +357,20 @@ class AppointmentsController extends AppController
 
     public function cancel($id)
     {
+        $this->requireRole(['patient', 'doctor', 'admin']);
         $appointment = $this->fetchTable('Appointments')->get($id);
         $this->assertOwnership($appointment);
 
         $reason = $this->request->getData('reason');
 
         try {
-            $this->appointmentService->cancelAppointment((int)$id, $this->currentUserRole(), $reason);
+            $this->appointmentService->cancelAppointment(
+                (int)$id,
+                $this->currentUserRole(),
+                $reason,
+                $this->currentUserId()
+            );
             if ($this->currentUserRole() !== 'doctor') {
-                $this->notificationService->queueCancellation((int)$id);
                 (new InAppNotificationService())->notifyRoles(
                     ['admin'],
                     'appointment_cancelled',
@@ -354,6 +399,7 @@ class AppointmentsController extends AppController
 
     public function reschedule($id)
     {
+        $this->requireRole(['patient', 'admin']);
         $appointment = $this->fetchTable('Appointments')->get($id);
         $this->assertOwnership($appointment);
 
@@ -363,17 +409,18 @@ class AppointmentsController extends AppController
         }
 
         try {
-            $updated = $this->appointmentService->rescheduleAppointment((int)$id, $newTime, $this->currentUserRole());
+            $updated = $this->appointmentService->rescheduleAppointment(
+                (int)$id,
+                $newTime,
+                $this->currentUserRole(),
+                $this->currentUserId()
+            );
             (new InAppNotificationService())->notifyAppointmentDoctor(
                 (int)$id,
                 'appointment_rescheduled',
                 'Lịch hẹn đã được đổi giờ',
                 sprintf('Bệnh nhân đã đổi lịch hẹn #%d sang %s.', $id, (string)$updated['scheduled_at'])
             );
-            if ($updated['status'] === 'confirmed' &&
-                $this->fetchTable('ClinicSettings')->find()->firstOrFail()->auto_email_confirmation) {
-                $this->notificationService->queueConfirmation((int)$id);
-            }
             return $this->respond(['appointment' => $updated]);
         } catch (RuntimeException $e) {
             if ($e->getMessage() === 'SLOT_TAKEN') {
@@ -403,31 +450,51 @@ class AppointmentsController extends AppController
 
     public function checkIn($id)
     {
-        $this->requireRole(['admin', 'receptionist', 'doctor']);
-        $appointmentsTable = $this->fetchTable('Appointments');
-        $appointment = $appointmentsTable->get($id);
-
-        if ($this->currentUserRole() === 'doctor') {
-            $doctor = $this->fetchTable('Doctors')->find()
-                ->where(['user_id' => $this->currentUserId()])
-                ->firstOrFail();
-            if ((int)$appointment->doctor_id !== (int)$doctor->id) {
-                return $this->respondError('Lịch khám không thuộc bác sĩ đang đăng nhập.', 403);
+        $this->requireRole(['admin', 'receptionist']);
+        $key = trim($this->request->getHeaderLine('Idempotency-Key'));
+        if ($key === '') {
+            $key = 'legacy-check-in-appointment-' . (int)$id;
+        }
+        try {
+            $operations = $this->createClinicOperationsService();
+            $result = $operations->checkInAppointment(
+                (int)$id,
+                $this->currentUserId(),
+                $key,
+                $this->request->clientIp()
+            );
+            return $this->respond([
+                'message' => 'Check-in thành công.',
+                'queue_entry' => $operations->queueEntry((int)$result['id']),
+            ], $result['replayed'] ? 200 : 201);
+        } catch (RuntimeException $exception) {
+            if ($exception instanceof ClinicTransactionOutcomeException
+                && ($exception->outcome !== ClinicTransactionOutcomeException::ROLLED_BACK
+                    || $exception->getMessage() === ClinicTransactionOutcomeException::BEGIN_FAILED)
+            ) {
+                return $this->respondTransactionOutcome($exception);
             }
+            $errors = [
+                'IDEMPOTENCY_KEY_REUSED' => ['Khóa Idempotency-Key đã được dùng cho yêu cầu khác.', 409],
+                'LEGACY_IDEMPOTENCY_UNVERIFIABLE' => ['Không thể xác minh an toàn yêu cầu cũ.', 409],
+                'OPERATION_CONFLICT' => ['Lịch hẹn đã được tiếp nhận trong một yêu cầu khác.', 409],
+                'APPOINTMENT_NOT_FOUND' => ['Không tìm thấy lịch hẹn.', 404],
+                'APPOINTMENT_NOT_CHECKINABLE' => ['Chỉ có thể check-in lịch đã xác nhận hoặc đang trễ.', 409],
+                'APPOINTMENT_NOT_TODAY' => ['Chỉ check-in lịch hẹn trong ngày khám theo giờ phòng khám.', 409],
+                'CANCELLATION_PENDING' => ['Lịch đang có yêu cầu hủy chờ xử lý, chưa thể check-in.', 409],
+                'LATE_DECISION_REQUIRED' => ['Cần chọn phương án xử lý đến muộn và nhập lý do.', 409],
+                'LATE_DISPOSITION_NOT_ALLOWED' => ['Phương án xử lý không phù hợp với khoảng thời gian đến muộn.', 422],
+                'LATE_DISPOSITION_NOT_APPLICABLE' => ['Lịch hẹn chưa đến giờ hoặc không cần quyết định xử lý đến muộn.', 422],
+                'DOCTOR_CONFIRMATION_REQUIRED' => ['Cần bác sĩ phụ trách xác nhận trước khi tiếp nhận.', 409],
+                'NO_ACTIVE_SCHEDULE_OR_ROOM' => ['Không tìm thấy khung giờ và phòng khám đang hoạt động phù hợp.', 409],
+                'SCHEDULE_BLOCKED' => ['Khung giờ bác sĩ đang bị khóa.', 409],
+            ];
+            if (!isset($errors[$exception->getMessage()])) {
+                throw $exception;
+            }
+            [$message, $status] = $errors[$exception->getMessage()];
+            return $this->respondError($message, $status);
         }
-
-        if ($appointment->cancellation_requested_at) {
-            return $this->respondError('Lịch đang có yêu cầu hủy chờ xử lý, chưa thể check-in.', 409);
-        }
-        if (!in_array($appointment->status, ['confirmed', 'late'], true)) {
-            return $this->respondError('Chỉ có thể check-in lịch đã được xác nhận hoặc đang ở trạng thái trễ.', 422);
-        }
-
-        $appointment->status = 'checked_in';
-        $appointment->checked_in_at = FrozenTime::now();
-        $appointmentsTable->saveOrFail($appointment);
-
-        return $this->respond(['message' => 'Check-in thành công.']);
     }
 
     /** Bác sĩ xác nhận đã khám xong */
@@ -437,98 +504,43 @@ class AppointmentsController extends AppController
         $doctor = $this->fetchTable('Doctors')->find()
             ->where(['user_id' => $this->currentUserId()])
             ->firstOrFail();
-        $appointmentsTable = $this->fetchTable('Appointments');
-        $appointment = $appointmentsTable->get($id);
-        if ((int)$appointment->doctor_id !== (int)$doctor->id) {
-            return $this->respondError('Lịch khám không thuộc bác sĩ đang đăng nhập.', 403);
-        }
-        if (!in_array($appointment->status, ['checked_in', 'in_progress'], true)) {
-            return $this->respondError('Chỉ có thể hoàn thành lịch đang được khám.', 422);
-        }
-        $medicalRecord = $this->fetchTable('MedicalRecords')->find()
-            ->where([
-                'appointment_id' => $appointment->id,
-                'doctor_id' => $doctor->id,
-            ])
+        $appointment = $this->fetchTable('Appointments')->find()
+            ->where(['id' => $id, 'doctor_id' => $doctor->id])
             ->first();
-        if (!$medicalRecord) {
-            return $this->respondError('Hãy lưu chẩn đoán và hồ sơ bệnh án trước khi hoàn thành lịch khám.', 422);
+        if (!$appointment) {
+            return $this->respondError('Lịch khám không thuộc bác sĩ đang đăng nhập.', 404);
         }
-
-        $appointment->status = 'completed';
-        $appointment->completed_at = \Cake\I18n\FrozenTime::now();
-        $appointmentsTable->saveOrFail($appointment);
-
-        return $this->respond(['message' => 'Đã xác nhận hoàn thành lịch khám.']);
-    }
-
-    /**
-     * Lưu lại các trường hồ sơ bệnh nhân được điền ở bước "Thông tin" của
-     * wizard đặt lịch: họ tên/ngày sinh/giới tính/địa chỉ/nhóm máu vào bảng
-     * patients, và tiền sử dị ứng (nếu có) vào bảng patient_allergies.
-     * Không bắt buộc - nếu request không gửi field nào thì bỏ qua field đó.
-     */
-    private function updatePatientProfileFromBookingForm($patient, array $data): void
-    {
-        $patientsTable = $this->fetchTable('Patients');
-        $usersTable = $this->fetchTable('Users');
-        $allergiesTable = $this->fetchTable('PatientAllergies');
-        $patchable = array_intersect_key($data, array_flip([
-            'full_name', 'date_of_birth', 'gender', 'address', 'blood_type',
-        ]));
-
-        $requestedAllergies = array_values(array_unique(array_filter(
-            array_map('trim', explode(',', (string)($data['allergies'] ?? ''))),
-            static fn(string $allergen): bool => $allergen !== ''
-        )));
-        $connection = $patientsTable->getConnection();
-        $connection->transactional(function () use (
-            $patientsTable,
-            $usersTable,
-            $allergiesTable,
-            $patient,
-            $patchable,
-            $requestedAllergies,
-            $data
-        ): void {
-            if (!empty($patchable)) {
-                $patientsTable->patchEntity($patient, $patchable);
-                $patientsTable->saveOrFail($patient);
+        $encounter = $this->fetchTable('Encounters')->find()
+            ->where(['check_in_id IN' => $this->fetchTable('CheckIns')->find()
+                ->select(['id'])
+                ->where(['appointment_id' => $id])])
+            ->first();
+        if (!$encounter) {
+            return $this->respondError('Lịch khám chưa được bác sĩ nhận thành một lượt khám.', 409);
+        }
+        try {
+            $result = (new ClinicOperationsService())->completeEncounter(
+                (int)$encounter->id,
+                (int)$doctor->id,
+                $this->currentUserId(),
+                $this->request->clientIp()
+            );
+            return $this->respond([
+                'message' => 'Đã xác nhận hoàn thành lượt khám.',
+                'encounter' => $result,
+            ]);
+        } catch (RuntimeException $exception) {
+            if ($exception instanceof ClinicTransactionOutcomeException
+                && ($exception->outcome !== ClinicTransactionOutcomeException::ROLLED_BACK
+                    || $exception->getMessage() === ClinicTransactionOutcomeException::BEGIN_FAILED)
+            ) {
+                return $this->respondTransactionOutcome($exception);
             }
-
-            $user = $usersTable->get($this->currentUserId());
-            $user->phone = trim((string)$data['phone']);
-            $usersTable->saveOrFail($user);
-
-            $existingAllergies = $allergiesTable->find()
-                ->where(['patient_id' => $patient->id])
-                ->all()
-                ->toList();
-            $requestedByNormalizedName = [];
-            foreach ($requestedAllergies as $allergen) {
-                $requestedByNormalizedName[mb_strtolower($allergen, 'UTF-8')] = $allergen;
+            if ($exception->getMessage() === 'MEDICAL_RECORD_REQUIRED') {
+                return $this->respondError('Hãy lưu hồ sơ bệnh án trước khi hoàn thành lượt khám.', 422);
             }
-
-            $existingByNormalizedName = [];
-            foreach ($existingAllergies as $allergy) {
-                $key = mb_strtolower(trim((string)$allergy->allergen), 'UTF-8');
-                if (!isset($requestedByNormalizedName[$key])) {
-                    $allergiesTable->deleteOrFail($allergy);
-                    continue;
-                }
-                $existingByNormalizedName[$key] = true;
-            }
-
-            foreach ($requestedByNormalizedName as $key => $allergen) {
-                if (isset($existingByNormalizedName[$key])) {
-                    continue;
-                }
-                $allergiesTable->saveOrFail($allergiesTable->newEntity([
-                    'patient_id' => $patient->id,
-                    'allergen' => $allergen,
-                ]));
-            }
-        });
+            throw $exception;
+        }
     }
 
     private function assertOwnership($appointment): void
@@ -552,6 +564,136 @@ class AppointmentsController extends AppController
                 $this->requireRole([]);
             }
         }
+    }
+
+
+    public function doctorTransferSlots($id)
+    {
+        $this->requireRole(['patient']);
+        $appointment = $this->fetchTable('Appointments')->get($id);
+        $this->assertOwnership($appointment);
+
+        $doctorId = (int)$this->request->getQuery('doctor_id');
+        $date = (string)$this->request->getQuery(
+            'date',
+            FrozenTime::now()->format('Y-m-d')
+        );
+
+        if ($doctorId < 1 || !$this->isValidDate($date)) {
+            return $this->respondError('Bác sĩ hoặc ngày khám không hợp lệ.', 422);
+        }
+
+        try {
+            $slots = $this->appointmentService->getDoctorTransferSlots(
+                (int)$id,
+                $doctorId,
+                $date,
+                'patient'
+            );
+            return $this->respond([
+                'slots' => $slots,
+                'date' => $date,
+                'doctor_id' => $doctorId,
+            ]);
+        } catch (RuntimeException $exception) {
+            return $this->respondDoctorTransferError($exception);
+        }
+    }
+
+    public function transferDoctor($id)
+    {
+        $this->requireRole(['patient']);
+        $appointment = $this->fetchTable('Appointments')->get($id);
+        $this->assertOwnership($appointment);
+
+        $data = $this->request->getData();
+        $doctorId = (int)($data['doctor_id'] ?? 0);
+        $scheduledAt = $data['scheduled_at'] ?? null;
+        $date = $data['date'] ?? null;
+
+        if ($doctorId < 1
+            || ($scheduledAt !== null && !is_string($scheduledAt))
+            || ($date !== null && !is_string($date))
+        ) {
+            return $this->respondError('Thông tin chuyển bác sĩ không hợp lệ.', 422);
+        }
+        if ($date !== null && trim($date) !== '' && !$this->isValidDate($date)) {
+            return $this->respondError('Ngày khám không hợp lệ.', 422);
+        }
+
+        try {
+            $updated = $this->appointmentService->transferAppointmentDoctor(
+                (int)$id,
+                $doctorId,
+                $scheduledAt,
+                $date,
+                'patient',
+                $this->currentUserId()
+            );
+
+            (new InAppNotificationService())->notifyAppointmentDoctor(
+                (int)$id,
+                'appointment_doctor_transferred',
+                'Lịch khám được chuyển đến bác sĩ mới',
+                sprintf('Lịch hẹn #%d đã được chuyển sang bác sĩ mới.', $id)
+            );
+
+            return $this->respond([
+                'message' => 'Chuyển bác sĩ và lịch khám thành công.',
+                'appointment' => $updated,
+            ]);
+        } catch (RuntimeException $exception) {
+            return $this->respondDoctorTransferError($exception);
+        }
+    }
+
+    private function respondDoctorTransferError(RuntimeException $exception)
+    {
+        if ($exception instanceof ClinicTransactionOutcomeException
+            && ($exception->outcome !== ClinicTransactionOutcomeException::ROLLED_BACK
+                || $exception->getMessage() === ClinicTransactionOutcomeException::BEGIN_FAILED)
+        ) {
+            return $this->respondTransactionOutcome($exception);
+        }
+
+        $code = $exception->getMessage();
+        $messages = [
+            'INVALID_DOCTOR' => 'Bác sĩ được chọn không hợp lệ.',
+            'INVALID_DATE' => 'Ngày khám không hợp lệ.',
+            'INVALID_SCHEDULED_AT' => 'Thời gian khám không hợp lệ.',
+            'DATE_TIME_MISMATCH' => 'Ngày và giờ khám không khớp.',
+            'DATE_IN_PAST' => 'Không thể chuyển lịch vì ngày đã qua.',
+            'SAME_DOCTOR' => 'Vui lòng chọn bác sĩ khác.',
+            'DOCTOR_NOT_AVAILABLE' => 'Bác sĩ được chọn hiện không khả dụng.',
+            'ONLINE_BOOKING_DISABLED' => 'Phòng khám hiện tạm ngừng chuyển lịch trực tuyến.',
+            'NO_SLOTS_TODAY' => 'Bác sĩ này đã kín lịch hôm nay. Bạn có thể giữ lịch cũ, chọn ngày khác hoặc chọn bác sĩ khác.',
+            'NO_SLOTS_ON_SELECTED_DATE' => 'Bác sĩ này không còn giờ trống trong ngày đã chọn.',
+            'SLOT_TAKEN' => 'Khung giờ vừa được người khác đặt. Vui lòng chọn giờ khác.',
+            'PATIENT_SLOT_TAKEN' => 'Bạn đã có lịch khám trong thời gian này.',
+            'DAILY_CAPACITY_REACHED' => 'Phòng khám đã đạt giới hạn số lượt khám trong ngày.',
+            'CANCELLATION_REQUESTED' => 'Lịch hẹn đang có yêu cầu hủy. Không thể chuyển bác sĩ cho đến khi yêu cầu hủy được xử lý.',
+            'APPOINTMENT_NOT_TRANSFERABLE' => 'Lịch hẹn đã bắt đầu quy trình khám hoặc không còn đủ điều kiện chuyển.',
+            'ACTOR_REQUIRED' => 'Không xác định được người thực hiện thao tác.',
+        ];
+
+        $status = in_array($code, [
+            'INVALID_DOCTOR',
+            'INVALID_DATE',
+            'INVALID_SCHEDULED_AT',
+            'DATE_TIME_MISMATCH',
+            'DATE_IN_PAST',
+            'SAME_DOCTOR',
+        ], true) ? 422 : 409;
+
+        if ($code === 'ONLINE_BOOKING_DISABLED') {
+            $status = 503;
+        }
+
+        return $this->respondError(
+            $messages[$code] ?? 'Không thể chuyển bác sĩ hoặc lịch khám. Lịch cũ vẫn được giữ nguyên.',
+            $status,
+            ['code' => $code]
+        );
     }
 
     private function isValidDate(string $date): bool

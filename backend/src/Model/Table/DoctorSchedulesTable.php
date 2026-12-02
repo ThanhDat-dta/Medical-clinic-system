@@ -13,6 +13,8 @@ class DoctorSchedulesTable extends Table
         parent::initialize($config);
         $this->setTable("doctor_schedules");
         $this->belongsTo("Doctors");
+        $this->hasMany("Appointments");
+        $this->hasMany("QueueEntries");
     }
 
     protected function _initializeSchema(TableSchemaInterface $schema): TableSchemaInterface

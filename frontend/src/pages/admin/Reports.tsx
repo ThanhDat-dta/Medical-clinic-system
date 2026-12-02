@@ -62,7 +62,7 @@ export default function AdminReports() {
       link.download = `bao-cao-lich-hen-${from}-${to}.xlsx`;
       link.click();
       URL.revokeObjectURL(objectUrl);
-    } catch (error: any) {
+    } catch {
       setExportError("Không thể xuất báo cáo. Hãy thử khoảng ngày ngắn hơn hoặc tải lại trang.");
     } finally {
       setExporting(false);

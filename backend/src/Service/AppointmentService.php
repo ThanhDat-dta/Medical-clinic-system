@@ -4,10 +4,14 @@ declare(strict_types=1);
 namespace App\Service;
 
 use Cake\Datasource\Exception\RecordNotFoundException;
+use Cake\Database\Connection;
 use Cake\I18n\FrozenTime;
+use Cake\Log\Log;
 use Cake\ORM\Locator\LocatorAwareTrait;
 use Cake\Validation\Validation;
+use LogicException;
 use RuntimeException;
+use Throwable;
 
 /**
  * AppointmentService
@@ -62,6 +66,9 @@ class AppointmentService
         if (in_array($status, ['cancelled', 'no_show'], true)) {
             return ['allowed' => false, 'requiresConfirmation' => false, 'reason' => 'Lịch khám đã bị hủy hoặc không đến khám trước đó.'];
         }
+        if ($actorRole === 'patient' && !in_array($status, ['pending', 'confirmed'], true)) {
+            return ['allowed' => false, 'requiresConfirmation' => false, 'reason' => 'Chỉ có thể tự thao tác lịch chưa bắt đầu khám.'];
+        }
         if (!empty($appointment['cancellation_requested_at'])) {
             return ['allowed' => false, 'requiresConfirmation' => false, 'reason' => 'Yêu cầu hủy lịch đang chờ quản trị viên xử lý.'];
         }
@@ -111,7 +118,8 @@ class AppointmentService
         string $appointmentType = 'regular',
         ?int $ignoreAppointmentId = null,
         ?int $ignoreWaitlistId = null,
-        ?int $ignoreHoldId = null
+        ?int $ignoreHoldId = null,
+        bool $internalBooking = false
     ): array
     {
         $duration = $this->appointmentDuration($appointmentType);
@@ -120,7 +128,7 @@ class AppointmentService
         $settings = $this->getClinicSettings();
         $clinicOpeningTime = $this->formatClinicTime($settings->opening_time);
         $clinicClosingTime = $this->formatClinicTime($settings->closing_time);
-        if (!$settings->allow_online_booking) {
+        if (!$settings->allow_online_booking && !$internalBooking) {
             return [];
         }
 
@@ -163,6 +171,15 @@ class AppointmentService
             $existingQuery->where(['id !=' => $ignoreAppointmentId]);
         }
         $existingAppointments = $existingQuery->all()->toArray();
+        $scheduleExceptions = $this->getTableLocator()->get('DoctorScheduleExceptions')->find()
+            ->where([
+                'doctor_id' => $doctorId,
+                'status' => 'approved',
+                'starts_at <' => $dayEnd,
+                'ends_at >' => $dayStart,
+            ])
+            ->all()
+            ->toArray();
         $offeredSlotsQuery = $this->getTableLocator()->get('AppointmentWaitlist')->find()
             ->where([
                 'doctor_id' => $doctorId,
@@ -193,6 +210,9 @@ class AppointmentService
         $activeHolds = $activeHoldsQuery->all()->toArray();
 
         foreach ($schedules as $schedule) {
+            if (trim((string)$schedule->room) === '') {
+                continue;
+            }
             $slotMinutes = $schedule->slot_duration_minutes;
             $maxPercent = $schedule->max_capacity_percent ?: self::MAX_CAPACITY_PERCENT_DEFAULT;
 
@@ -231,6 +251,13 @@ class AppointmentService
                             break;
                         }
                     }
+                    foreach ($scheduleExceptions as $exception) {
+                        if ($cursor < new FrozenTime($exception->ends_at)
+                            && $appointmentEnd > new FrozenTime($exception->starts_at)) {
+                            $isTaken = true;
+                            break;
+                        }
+                    }
                 } else {
                     $isTaken = true;
                 }
@@ -240,6 +267,8 @@ class AppointmentService
                         'start' => $cursor->toIso8601String(),
                         'end' => $appointmentEnd->toIso8601String(),
                         'shift' => $schedule->shift,
+                        'doctor_schedule_id' => (int)$schedule->id,
+                        'room' => trim((string)$schedule->room),
                     ];
                 }
 
@@ -247,6 +276,10 @@ class AppointmentService
                 $generated++;
             }
         }
+
+        usort($slots, static function (array $a, array $b): int {
+            return strcmp($a['start'], $b['start']);
+        });
 
         return $slots;
     }
@@ -285,8 +318,18 @@ class AppointmentService
             $connection = $appointmentsTable->getConnection();
             $this->lockBookingResources($connection, $doctorId, $patientId);
             $holdsTable->deleteAll(['expires_at <=' => FrozenTime::now()]);
-            $holdsTable->deleteAll(['patient_id' => $patientId]);
-            $slots = $this->findAvailableSlots($doctorId, $scheduledAt, $appointmentType);
+            $previousHold = $holdsTable->find()
+                ->where(['patient_id' => $patientId, 'expires_at >' => FrozenTime::now()])
+                ->order(['created_at' => 'DESC'])
+                ->first();
+            $slots = $this->findAvailableSlots(
+                $doctorId,
+                $scheduledAt,
+                $appointmentType,
+                null,
+                null,
+                $previousHold ? (int)$previousHold->id : null
+            );
             foreach ($slots as $slot) {
                 if ((new FrozenTime($slot['start']))->getTimestamp() === $scheduledAt->getTimestamp()) {
                     if ($this->patientHasOverlappingAppointment($patientId, $scheduledAt, $duration)) {
@@ -301,6 +344,10 @@ class AppointmentService
                         'expires_at' => FrozenTime::now()->addMinutes(self::SLOT_HOLD_MINUTES),
                     ]);
                     $holdsTable->saveOrFail($hold);
+                    $holdsTable->deleteAll([
+                        'patient_id' => $patientId,
+                        'id !=' => $hold->id,
+                    ]);
 
                     return $hold->toArray();
                 }
@@ -326,7 +373,11 @@ class AppointmentService
      * Controller gợi ý slot trống khác hoặc bác sĩ cùng chuyên khoa (không tự
      * động đưa vào waitlist ở đây — waitlist xử lý riêng qua WaitlistService).
      */
-    public function bookAppointment(array $data): array
+    public function bookAppointment(
+        array $data,
+        ?string $idempotencyKey = null,
+        ?int $userId = null
+    ): array
     {
         $appointmentsTable = $this->getTableLocator()->get('Appointments');
         $doctorId = (int)($data['doctor_id'] ?? 0);
@@ -341,10 +392,16 @@ class AppointmentService
         if ($scheduledAt <= FrozenTime::now()) {
             throw new RuntimeException('APPOINTMENT_IN_PAST');
         }
+        if ($idempotencyKey !== null
+            && ($userId === null || !preg_match('/^[\x21-\x7E]{1,128}$/D', $idempotencyKey))) {
+            throw new RuntimeException('INVALID_IDEMPOTENCY_KEY');
+        }
 
         return $appointmentsTable->getConnection()->transactional(function () use (
             $appointmentsTable,
             $data,
+            $idempotencyKey,
+            $userId,
             $doctorId,
             $patientId,
             $appointmentType,
@@ -367,6 +424,18 @@ class AppointmentService
                 ['date_key' => (int)$scheduledAt->format('Ymd')]
             );
             $this->lockBookingResources($appointmentsTable->getConnection(), $doctorId, $patientId);
+
+            $idempotency = $idempotencyKey === null
+                ? null
+                : $this->claimAppointmentIdempotency(
+                    $connection,
+                    (int)$userId,
+                    $idempotencyKey,
+                    $data
+                );
+            if ($idempotency !== null) {
+                return $idempotency;
+            }
 
             $holdId = isset($data['hold_id']) ? (int)$data['hold_id'] : null;
             if ($holdId !== null) {
@@ -407,14 +476,14 @@ class AppointmentService
                 $holdId
             );
             $requestedTimestamp = $scheduledAt->getTimestamp();
-            $isAvailable = false;
+            $selectedSlot = null;
             foreach ($availableSlots as $slot) {
                 if ((new FrozenTime($slot['start']))->getTimestamp() === $requestedTimestamp) {
-                    $isAvailable = true;
+                    $selectedSlot = $slot;
                     break;
                 }
             }
-            if (!$isAvailable) {
+            if ($selectedSlot === null) {
                 throw new RuntimeException('SLOT_TAKEN');
             }
             if ($this->patientHasOverlappingAppointment($patientId, $scheduledAt, $duration)) {
@@ -429,6 +498,8 @@ class AppointmentService
                 'booking_source' => 'online',
                 'scheduled_at' => $scheduledAt,
                 'duration_minutes' => $duration,
+                'doctor_schedule_id' => (int)$selectedSlot['doctor_schedule_id'],
+                'room_snapshot' => (string)$selectedSlot['room'],
                 'status' => $settings->require_admin_approval ? 'pending' : 'confirmed',
                 'patient_note' => $data['patient_note'] ?? null,
             ]);
@@ -436,12 +507,106 @@ class AppointmentService
             if (!$appointmentsTable->save($entity)) {
                 throw new RuntimeException('VALIDATION_FAILED');
             }
+            $this->syncPatientProfileFromBookingForm($patientId, $data);
+            if ($entity->status === 'confirmed' && $settings->auto_email_confirmation) {
+                (new AppointmentNotificationService())->queueConfirmation((int)$entity->id);
+            }
+            (new QueueService())->enqueue(
+                'appointment_booking_notifications',
+                ['appointment_id' => (int)$entity->id],
+                [
+                    'queue' => 'default',
+                    'priority' => 180,
+                    'max_attempts' => 5,
+                    'dedupe_key' => 'appointment-booking-notifications:' . (int)$entity->id,
+                ]
+            );
+            if ($idempotencyKey !== null) {
+                $connection->execute(
+                    'UPDATE appointment_idempotency_keys
+                     SET appointment_id = :appointment_id
+                     WHERE user_id = :user_id
+                       AND operation = :operation
+                       AND idempotency_key = :idempotency_key',
+                    [
+                        'appointment_id' => (int)$entity->id,
+                        'user_id' => (int)$userId,
+                        'operation' => 'create_appointment',
+                        'idempotency_key' => $idempotencyKey,
+                    ]
+                );
+            }
             if ($holdId !== null) {
                 $this->getTableLocator()->get('AppointmentSlotHolds')->deleteOrFail($hold);
             }
 
             return $entity->toArray();
         });
+    }
+
+    private function claimAppointmentIdempotency(
+        $connection,
+        int $userId,
+        string $idempotencyKey,
+        array $data
+    ): ?array {
+        $requestHash = hash('sha256', json_encode(
+            $data,
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ));
+        $connection->execute(
+            'DELETE FROM appointment_idempotency_keys
+             WHERE user_id = :user_id
+               AND operation = :operation
+               AND idempotency_key = :idempotency_key
+               AND expires_at <= NOW()',
+            [
+                'user_id' => $userId,
+                'operation' => 'create_appointment',
+                'idempotency_key' => $idempotencyKey,
+            ]
+        );
+        $connection->execute(
+            'INSERT INTO appointment_idempotency_keys
+                (user_id, operation, idempotency_key, request_hash, expires_at)
+             VALUES
+                (:user_id, :operation, :idempotency_key, :request_hash, NOW() + INTERVAL \'24 hours\')
+             ON CONFLICT (user_id, operation, idempotency_key) DO NOTHING',
+            [
+                'user_id' => $userId,
+                'operation' => 'create_appointment',
+                'idempotency_key' => $idempotencyKey,
+                'request_hash' => $requestHash,
+            ]
+        );
+        $row = $connection->execute(
+            'SELECT request_hash, appointment_id
+             FROM appointment_idempotency_keys
+             WHERE user_id = :user_id
+               AND operation = :operation
+               AND idempotency_key = :idempotency_key
+             FOR UPDATE',
+            [
+                'user_id' => $userId,
+                'operation' => 'create_appointment',
+                'idempotency_key' => $idempotencyKey,
+            ]
+        )->fetch('assoc');
+
+        if (!$row || !hash_equals((string)$row['request_hash'], $requestHash)) {
+            throw new RuntimeException('IDEMPOTENCY_KEY_REUSED');
+        }
+        if ($row['appointment_id'] === null) {
+            return null;
+        }
+
+        $appointment = $this->getTableLocator()
+            ->get('Appointments')
+            ->get((int)$row['appointment_id'])
+            ->toArray();
+        $appointment['_idempotent_replay'] = true;
+
+        return $appointment;
     }
 
     public function createWalkIn(array $data): array
@@ -497,7 +662,7 @@ class AppointmentService
                     'doctor_id' => $doctorId,
                     'scheduled_at >=' => FrozenTime::parse($today . ' 00:00:00')->subHours(4),
                     'scheduled_at <' => FrozenTime::parse($today . ' 00:00:00')->addDays(1),
-                    'status NOT IN' => ['cancelled', 'no_show', 'late'],
+                    'status NOT IN' => ['cancelled', 'no_show'],
                 ])
                 ->all()
                 ->toArray();
@@ -650,36 +815,371 @@ class AppointmentService
         return false;
     }
 
-    public function cancelAppointment(int $appointmentId, string $actorRole, ?string $reason = null): void
+    public function cancelAppointment(
+        int $appointmentId,
+        string $actorRole,
+        ?string $reason = null,
+        ?int $actorUserId = null
+    ): void
     {
         $appointmentsTable = $this->getTableLocator()->get('Appointments');
-        $appointment = $appointmentsTable->get($appointmentId);
+        $connection = $appointmentsTable->getConnection();
+        $this->assertAppointmentTransactionAvailable($connection);
+        $auditFailure = null;
+        $this->appointmentTransaction($connection, function () use (
+            $connection,
+            &$auditFailure,
+            $appointmentsTable,
+            $appointmentId,
+            $actorRole,
+            $reason,
+            $actorUserId
+        ): void {
+            $connection->execute(
+                'SELECT id FROM appointments WHERE id = :id FOR UPDATE',
+                ['id' => $appointmentId]
+            );
+            $appointment = $appointmentsTable->get($appointmentId);
+            $previousStatus = (string)$appointment->status;
+            $previousScheduledAt = $appointment->scheduled_at->toIso8601String();
+            $this->lockBookingResources(
+                $connection,
+                (int)$appointment->doctor_id,
+                (int)$appointment->patient_id
+            );
+            $check = $this->checkActionAllowed($appointment->toArray(), 'cancel', $actorRole);
+            if (!$check['allowed']) {
+                throw new RuntimeException($check['reason'] ?? 'ACTION_NOT_ALLOWED');
+            }
+            if ($actorRole === 'doctor' && empty($reason)) {
+                throw new RuntimeException('Bác sĩ hủy lịch bắt buộc phải nhập lý do cụ thể.');
+            }
 
-        $check = $this->checkActionAllowed($appointment->toArray(), 'cancel', $actorRole);
-        if (!$check['allowed']) {
-            throw new RuntimeException($check['reason'] ?? 'ACTION_NOT_ALLOWED');
-        }
+            $appointment->cancel_reason = $reason;
+            $appointment->cancelled_by = $actorRole;
+            if ($actorRole === 'doctor') {
+                $appointment->cancellation_requested_at = FrozenTime::now();
+                $appointment->cancelled_at = null;
+                $appointment->admin_note = '[Chờ admin xác nhận hủy do bác sĩ yêu cầu] ' . $reason;
+            } else {
+                $appointment->status = 'cancelled';
+                $appointment->cancelled_at = FrozenTime::now();
+            }
 
-        if ($actorRole === 'doctor' && empty($reason)) {
-            throw new RuntimeException('Bác sĩ hủy lịch bắt buộc phải nhập lý do cụ thể.');
-        }
-
-        $appointment->cancel_reason = $reason;
-        $appointment->cancelled_by = $actorRole;
-
-        if ($actorRole === 'doctor') {
-            $appointment->cancellation_requested_at = FrozenTime::now();
-            $appointment->cancelled_at = null;
-            $appointment->admin_note = '[Chờ admin xác nhận hủy do bác sĩ yêu cầu] ' . $reason;
-        } else {
-            $appointment->status = 'cancelled';
-            $appointment->cancelled_at = FrozenTime::now();
-        }
-
-        $appointmentsTable->saveOrFail($appointment);
+            $appointmentsTable->saveOrFail($appointment, ['atomic' => false]);
+            if ($actorRole !== 'doctor') {
+                $notifications = new AppointmentNotificationService();
+                $version = $notifications->incrementNotificationVersion($appointmentId);
+                $notifications->supersedePendingAppointmentEmails(
+                    $appointmentId,
+                    $version
+                );
+                $notifications->queueCancellation($appointmentId);
+            }
+            if ($actorUserId !== null) {
+                $this->writeAppointmentAudit(
+                    $connection,
+                    $auditFailure,
+                    $actorUserId,
+                    $actorRole === 'doctor' ? 'request_appointment_cancellation' : 'cancel_appointment',
+                    $appointmentId,
+                    [
+                        'actor_role' => $actorRole,
+                        'previous_status' => $previousStatus,
+                        'status' => (string)$appointment->status,
+                        'scheduled_at' => $previousScheduledAt,
+                        'reason' => $reason,
+                    ]
+                );
+            }
+        }, $auditFailure);
     }
 
-    public function rescheduleAppointment(int $appointmentId, string $newScheduledAt, string $actorRole): array
+
+    /**
+     * T?m gi? tr?ng c?a b?c s? ??ch trong m?t ng?y.
+     * Nh?n vi?n c? th? h? tr? ??t n?i b? khi online booking ?ang t?t.
+     */
+    public function getDoctorTransferSlots(
+        int $appointmentId,
+        int $newDoctorId,
+        string $date,
+        string $actorRole
+    ): array {
+        if ($newDoctorId < 1) {
+            throw new RuntimeException('INVALID_DOCTOR');
+        }
+        $parsedDate = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if ($parsedDate === false || $parsedDate->format('Y-m-d') !== $date) {
+            throw new RuntimeException('INVALID_DATE');
+        }
+
+        $appointments = $this->getTableLocator()->get('Appointments');
+        $appointment = $appointments->get($appointmentId);
+        $this->assertDoctorTransferEligible($appointment, $actorRole);
+
+        $doctors = $this->getTableLocator()->get('Doctors');
+        $doctor = $doctors->find()
+            ->where(['id' => $newDoctorId, 'employment_status' => 'active'])
+            ->first();
+        if ($doctor === null) {
+            throw new RuntimeException('DOCTOR_NOT_AVAILABLE');
+        }
+
+        $settings = $this->getClinicSettings();
+        if ($actorRole === 'patient' && !$settings->allow_online_booking) {
+            throw new RuntimeException('ONLINE_BOOKING_DISABLED');
+        }
+
+        $dateValue = new FrozenTime($date . ' 00:00:00');
+        return $this->findAvailableSlots(
+            $newDoctorId,
+            $dateValue,
+            (string)$appointment->appointment_type,
+            $appointmentId,
+            null,
+            null,
+            $actorRole !== 'patient'
+        );
+    }
+
+    /**
+     * Chuy?n l?ch sang b?c s? kh?c. Vi?c ??i b?c s?, ca l?m, gi? v? ph?ng
+     * c?ng audit log ???c th?c hi?n trong m?t transaction.
+     */
+    public function transferAppointmentDoctor(
+        int $appointmentId,
+        int $newDoctorId,
+        ?string $requestedScheduledAt,
+        ?string $requestedDate,
+        string $actorRole,
+        ?int $actorUserId
+    ): array {
+        if ($newDoctorId < 1) {
+            throw new RuntimeException('INVALID_DOCTOR');
+        }
+        if ($actorUserId === null || $actorUserId < 1) {
+            throw new RuntimeException('ACTOR_REQUIRED');
+        }
+
+        $appointments = $this->getTableLocator()->get('Appointments');
+
+        $targetTime = null;
+        if ($requestedScheduledAt !== null && trim($requestedScheduledAt) !== '') {
+            try {
+                $targetTime = new FrozenTime($requestedScheduledAt);
+            } catch (\Throwable $e) {
+                throw new RuntimeException('INVALID_SCHEDULED_AT');
+            }
+            $date = $targetTime->format('Y-m-d');
+            if ($requestedDate !== null && $requestedDate !== '' && $requestedDate !== $date) {
+                throw new RuntimeException('DATE_TIME_MISMATCH');
+            }
+        } else {
+            $date = ($requestedDate !== null && $requestedDate !== '')
+                ? $requestedDate
+                : FrozenTime::now()->format('Y-m-d');
+        }
+
+        $parsedDate = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if ($parsedDate === false || $parsedDate->format('Y-m-d') !== $date) {
+            throw new RuntimeException('INVALID_DATE');
+        }
+
+        $dayStart = new FrozenTime($date . ' 00:00:00');
+        if ($dayStart->format('Y-m-d') < FrozenTime::now()->format('Y-m-d')) {
+            throw new RuntimeException('DATE_IN_PAST');
+        }
+
+        return $appointments->getConnection()->transactional(function () use (
+            $appointments,
+            $appointmentId,
+            $newDoctorId,
+            $targetTime,
+            $date,
+            $actorRole,
+            $actorUserId
+        ): array {
+            $connection = $appointments->getConnection();
+
+            DoctorEmploymentLock::acquire($connection, $newDoctorId);
+            $connection->execute(
+                'SELECT id FROM appointments WHERE id = :id FOR UPDATE',
+                ['id' => $appointmentId]
+            );
+            $appointment = $appointments->get($appointmentId);
+            $this->assertDoctorTransferEligible($appointment, $actorRole);
+
+            $oldDoctorId = (int)$appointment->doctor_id;
+            $patientId = (int)$appointment->patient_id;
+            if ($oldDoctorId === $newDoctorId) {
+                throw new RuntimeException('SAME_DOCTOR');
+            }
+
+            $settings = $this->getClinicSettings();
+            $internalBooking = $actorRole !== 'patient';
+            if (!$internalBooking && !$settings->allow_online_booking) {
+                throw new RuntimeException('ONLINE_BOOKING_DISABLED');
+            }
+
+            $doctors = $this->getTableLocator()->get('Doctors');
+            if ($doctors->getConnection() !== $connection) {
+                throw new LogicException('DOCTOR_CONNECTION_MISMATCH');
+            }
+            $newDoctor = $doctors->find()
+                ->where(['id' => $newDoctorId, 'employment_status' => 'active'])
+                ->first();
+            if ($newDoctor === null) {
+                throw new RuntimeException('DOCTOR_NOT_AVAILABLE');
+            }
+
+            // Lock clinic date, then doctor IDs in a stable order, then patient.
+            $connection->execute(
+                'SELECT pg_advisory_xact_lock(4, CAST(:date_key AS INTEGER))',
+                ['date_key' => (int)str_replace('-', '', $date)]
+            );
+
+            $doctorIds = array_values(array_unique([$oldDoctorId, $newDoctorId]));
+            sort($doctorIds, SORT_NUMERIC);
+            foreach ($doctorIds as $doctorId) {
+                $connection->execute(
+                    'SELECT pg_advisory_xact_lock(1, CAST(:doctor_id AS INTEGER))',
+                    ['doctor_id' => $doctorId]
+                );
+            }
+            $connection->execute(
+                'SELECT pg_advisory_xact_lock(2, CAST(:patient_id AS INTEGER))',
+                ['patient_id' => $patientId]
+            );
+
+            $availableSlots = $this->findAvailableSlots(
+                $newDoctorId,
+                new FrozenTime($date . ' 00:00:00'),
+                (string)$appointment->appointment_type,
+                $appointmentId,
+                null,
+                null,
+                $internalBooking
+            );
+
+            if ($availableSlots === []) {
+                throw new RuntimeException(
+                    $date === FrozenTime::now()->format('Y-m-d')
+                        ? 'NO_SLOTS_TODAY'
+                        : 'NO_SLOTS_ON_SELECTED_DATE'
+                );
+            }
+
+            $selectedSlot = null;
+            if ($targetTime !== null) {
+                $requestedTimestamp = $targetTime->getTimestamp();
+                foreach ($availableSlots as $slot) {
+                    if ((new FrozenTime($slot['start']))->getTimestamp() === $requestedTimestamp) {
+                        $selectedSlot = $slot;
+                        break;
+                    }
+                }
+                if ($selectedSlot === null) {
+                    throw new RuntimeException('SLOT_TAKEN');
+                }
+            } else {
+                // Slots have been sorted chronologically; choose the nearest one.
+                $selectedSlot = $availableSlots[0];
+                $targetTime = new FrozenTime($selectedSlot['start']);
+            }
+
+            $duration = $this->appointmentDuration((string)$appointment->appointment_type);
+            if ($this->patientHasOverlappingAppointment(
+                $patientId,
+                $targetTime,
+                $duration,
+                $appointmentId
+            )) {
+                throw new RuntimeException('PATIENT_SLOT_TAKEN');
+            }
+
+            $dayEnd = $dayStart = new FrozenTime($date . ' 00:00:00');
+            $dayEnd = $dayEnd->addDays(1);
+            $appointmentsOnDay = $appointments->find()
+                ->where([
+                    'scheduled_at >=' => $dayStart,
+                    'scheduled_at <' => $dayEnd,
+                    'status NOT IN' => ['cancelled', 'no_show'],
+                    'id !=' => $appointmentId,
+                ])
+                ->count();
+            if ($appointmentsOnDay >= (int)$settings->max_patients_per_day) {
+                throw new RuntimeException('DAILY_CAPACITY_REACHED');
+            }
+
+            $oldScheduleId = (int)$appointment->doctor_schedule_id;
+            $oldScheduledAt = $appointment->scheduled_at->toIso8601String();
+            $oldRoom = (string)($appointment->room_snapshot ?? '');
+            $oldStatus = (string)$appointment->status;
+
+            $appointment->doctor_id = $newDoctorId;
+            $appointment->doctor_schedule_id = (int)$selectedSlot['doctor_schedule_id'];
+            $appointment->scheduled_at = $targetTime;
+            $appointment->room_snapshot = (string)$selectedSlot['room'];
+            $appointment->status = 'confirmed';
+            $appointments->saveOrFail($appointment, ['atomic' => false]);
+
+            $audit = (new AuditLogger())->forTransaction($connection);
+            $audit->log(
+                $connection,
+                $actorUserId,
+                'transfer_appointment_doctor',
+                'Appointment',
+                $appointmentId,
+                [
+                    'actor_role' => $actorRole,
+                    'previous_doctor_id' => $oldDoctorId,
+                    'doctor_id' => $newDoctorId,
+                    'previous_doctor_schedule_id' => $oldScheduleId,
+                    'doctor_schedule_id' => (int)$selectedSlot['doctor_schedule_id'],
+                    'previous_scheduled_at' => $oldScheduledAt,
+                    'scheduled_at' => $targetTime->toIso8601String(),
+                    'previous_room' => $oldRoom,
+                    'room' => (string)$selectedSlot['room'],
+                    'previous_status' => $oldStatus,
+                    'status' => 'confirmed',
+                ],
+                null
+            );
+
+            return $appointment->toArray();
+        });
+    }
+
+    private function assertDoctorTransferEligible(
+        \Cake\ORM\Entity $appointment,
+        string $actorRole
+    ): void {
+        if ($actorRole === 'patient' && !in_array(
+            (string)$appointment->status,
+            ['pending', 'confirmed', 'late'],
+            true
+        )) {
+            throw new RuntimeException('APPOINTMENT_NOT_TRANSFERABLE');
+        }
+        if (!in_array(
+            (string)$appointment->status,
+            ['pending', 'confirmed', 'late'],
+            true
+        )) {
+            throw new RuntimeException('APPOINTMENT_NOT_TRANSFERABLE');
+        }
+        if ($appointment->cancellation_requested_at !== null) {
+            throw new RuntimeException('CANCELLATION_REQUESTED');
+        }
+    }
+
+    public function rescheduleAppointment(
+        int $appointmentId,
+        string $newScheduledAt,
+        string $actorRole,
+        ?int $actorUserId = null
+    ): array
     {
         $appointmentsTable = $this->getTableLocator()->get('Appointments');
         $appointment = $appointmentsTable->get($appointmentId);
@@ -693,19 +1193,34 @@ class AppointmentService
         if ($scheduledAt <= FrozenTime::now()) {
             throw new RuntimeException('APPOINTMENT_IN_PAST');
         }
-        $appointmentType = (string)$appointment->appointment_type;
-
-        return $appointmentsTable->getConnection()->transactional(function () use (
+        $connection = $appointmentsTable->getConnection();
+        $this->assertAppointmentTransactionAvailable($connection);
+        $auditFailure = null;
+        return $this->appointmentTransaction($connection, function () use (
+            $connection,
+            &$auditFailure,
             $appointmentsTable,
-            $appointment,
             $appointmentId,
             $scheduledAt,
-            $appointmentType
+            $actorRole,
+            $actorUserId
         ): array {
+            $connection->execute(
+                'SELECT id FROM appointments WHERE id = :id FOR UPDATE',
+                ['id' => $appointmentId]
+            );
+            $appointment = $appointmentsTable->get($appointmentId);
+            $previousScheduledAt = $appointment->scheduled_at->toIso8601String();
+            $previousStatus = (string)$appointment->status;
+            $check = $this->checkActionAllowed($appointment->toArray(), 'reschedule', $actorRole);
+            if (!$check['allowed']) {
+                throw new RuntimeException($check['reason'] ?? 'ACTION_NOT_ALLOWED');
+            }
             $settings = $this->getClinicSettings();
-            if (!$settings->allow_online_booking) {
+            if ($actorRole === 'patient' && !$settings->allow_online_booking) {
                 throw new RuntimeException('ONLINE_BOOKING_DISABLED');
             }
+            $appointmentType = (string)$appointment->appointment_type;
             $duration = $this->appointmentDuration($appointmentType);
             $appointmentEnd = $scheduledAt->addMinutes($duration);
             if ($scheduledAt->format('H:i:s') < $this->formatClinicTime($settings->opening_time)
@@ -714,13 +1229,12 @@ class AppointmentService
                 throw new RuntimeException('OUTSIDE_CLINIC_HOURS');
             }
 
-            $connection = $appointmentsTable->getConnection();
             $connection->execute(
                 'SELECT pg_advisory_xact_lock(4, CAST(:date_key AS INTEGER))',
                 ['date_key' => (int)$scheduledAt->format('Ymd')]
             );
             $this->lockBookingResources(
-                $appointmentsTable->getConnection(),
+                $connection,
                 (int)$appointment->doctor_id,
                 (int)$appointment->patient_id
             );
@@ -729,17 +1243,20 @@ class AppointmentService
                 (int)$appointment->doctor_id,
                 $scheduledAt,
                 $appointmentType,
-                $appointmentId
+                $appointmentId,
+                null,
+                null,
+                $actorRole !== 'patient'
             );
             $requestedTimestamp = $scheduledAt->getTimestamp();
-            $isAvailable = false;
+            $selectedSlot = null;
             foreach ($availableSlots as $slot) {
                 if ((new FrozenTime($slot['start']))->getTimestamp() === $requestedTimestamp) {
-                    $isAvailable = true;
+                    $selectedSlot = $slot;
                     break;
                 }
             }
-            if (!$isAvailable) {
+            if ($selectedSlot === null) {
                 throw new RuntimeException('SLOT_TAKEN');
             }
             if ($this->patientHasOverlappingAppointment(
@@ -766,16 +1283,149 @@ class AppointmentService
             }
 
             $appointment->scheduled_at = $scheduledAt;
+            $appointment->doctor_schedule_id = (int)$selectedSlot['doctor_schedule_id'];
+            $appointment->room_snapshot = (string)$selectedSlot['room'];
             $appointment->status = $settings->require_admin_approval ? 'pending' : 'confirmed';
-            $appointmentsTable->saveOrFail($appointment);
+            $appointmentsTable->saveOrFail($appointment, ['atomic' => false]);
+            $notifications = new AppointmentNotificationService();
+            $version = $notifications->incrementNotificationVersion($appointmentId);
+            $notifications->supersedePendingAppointmentEmails(
+                $appointmentId,
+                $version
+            );
+            if ($appointment->status === 'confirmed' && $settings->auto_email_confirmation) {
+                $notifications->queueRescheduled($appointmentId);
+            }
+            if ($actorUserId !== null) {
+                $this->writeAppointmentAudit(
+                    $connection,
+                    $auditFailure,
+                    $actorUserId,
+                    'reschedule_appointment',
+                    $appointmentId,
+                    [
+                        'actor_role' => $actorRole,
+                        'previous_scheduled_at' => $previousScheduledAt,
+                        'scheduled_at' => $appointment->scheduled_at->toIso8601String(),
+                        'previous_status' => $previousStatus,
+                        'status' => (string)$appointment->status,
+                    ]
+                );
+            }
 
             return $appointment->toArray();
-        });
+        }, $auditFailure);
+    }
+
+    private function assertAppointmentTransactionAvailable(Connection $connection): void
+    {
+        if ($connection->inTransaction() || $connection->getWriteDriver()->inTransaction()) {
+            throw new LogicException('APPOINTMENT_TRANSACTION_ALREADY_ACTIVE');
+        }
+    }
+
+    private function writeAppointmentAudit(
+        Connection $connection,
+        ?Throwable &$auditFailure,
+        int $actorUserId,
+        string $action,
+        int $appointmentId,
+        array $metadata
+    ): void {
+        try {
+            $logger = new AuditLogger();
+            $logger->setTableLocator($this->getTableLocator());
+            $logger->forTransaction($connection)->log(
+                $connection,
+                $actorUserId,
+                $action,
+                'Appointment',
+                $appointmentId,
+                $metadata,
+                null
+            );
+        } catch (Throwable $exception) {
+            $auditFailure = $exception;
+            throw new LogicException('APPOINTMENT_AUDIT_FAILED', 0, $exception);
+        }
+    }
+
+    private function appointmentTransaction(
+        Connection $connection,
+        \Closure $callback,
+        ?Throwable &$auditFailure
+    ): mixed {
+        try {
+            return $connection->transactional($callback);
+        } catch (Throwable $exception) {
+            if ($auditFailure !== null) {
+                Log::error(sprintf(
+                    'Appointment audit failure interrupted transaction: cause=%s',
+                    $exception::class
+                ));
+            }
+
+            throw $exception;
+        }
     }
 
     private function getClinicSettings(): \Cake\ORM\Entity
     {
         return $this->getTableLocator()->get('ClinicSettings')->find()->firstOrFail();
+    }
+
+    private function syncPatientProfileFromBookingForm(int $patientId, array $data): void
+    {
+        $patientsTable = $this->getTableLocator()->get('Patients');
+        $usersTable = $this->getTableLocator()->get('Users');
+        $allergiesTable = $this->getTableLocator()->get('PatientAllergies');
+        $patient = $patientsTable->get($patientId);
+        $patchable = array_intersect_key($data, array_flip([
+            'full_name', 'date_of_birth', 'gender', 'address', 'blood_type',
+        ]));
+
+        if ($patchable !== []) {
+            $patientsTable->patchEntity($patient, $patchable);
+            $patientsTable->saveOrFail($patient);
+        }
+        if (array_key_exists('phone', $data)) {
+            $user = $usersTable->get((int)$patient->user_id);
+            $user->phone = trim((string)$data['phone']);
+            $usersTable->saveOrFail($user);
+        }
+        if (!array_key_exists('allergies', $data)) {
+            return;
+        }
+
+        $requestedAllergies = array_values(array_unique(array_filter(
+            array_map('trim', explode(',', (string)$data['allergies'])),
+            static fn(string $allergen): bool => $allergen !== ''
+        )));
+        $requestedByNormalizedName = [];
+        foreach ($requestedAllergies as $allergen) {
+            $requestedByNormalizedName[mb_strtolower($allergen, 'UTF-8')] = $allergen;
+        }
+
+        $existingAllergies = $allergiesTable->find()
+            ->where(['patient_id' => $patientId])
+            ->all();
+        $existingByNormalizedName = [];
+        foreach ($existingAllergies as $allergy) {
+            $key = mb_strtolower(trim((string)$allergy->allergen), 'UTF-8');
+            if (!isset($requestedByNormalizedName[$key])) {
+                $allergiesTable->deleteOrFail($allergy);
+                continue;
+            }
+            $existingByNormalizedName[$key] = true;
+        }
+        foreach ($requestedByNormalizedName as $key => $allergen) {
+            if (!isset($existingByNormalizedName[$key])) {
+                $allergiesTable->saveOrFail($allergiesTable->newEntity([
+                    'patient_id' => $patientId,
+                    'allergen' => $allergen,
+                ]));
+            }
+        }
     }
 
     private function formatClinicTime(mixed $value): string

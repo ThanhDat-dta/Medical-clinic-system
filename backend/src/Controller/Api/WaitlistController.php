@@ -4,8 +4,6 @@ declare(strict_types=1);
 namespace App\Controller\Api;
 
 use App\Controller\AppController;
-use App\Service\AppointmentNotificationService;
-use App\Service\InAppNotificationService;
 use App\Service\WaitlistService;
 use Cake\Event\EventInterface;
 use RuntimeException;
@@ -85,23 +83,9 @@ class WaitlistController extends AppController
             return $this->respondError($messages[$exception->getMessage()] ?? 'Không thể nhận lời mời hàng chờ.', 409);
         }
 
-        $notifications = new InAppNotificationService();
-        $notificationDelivered = $notifications->notifyAppointmentPatient(
-            (int)$appointment['id'],
-            'appointment_waitlist_booked',
-            'Đã xác nhận lịch khám từ hàng chờ',
-            sprintf('Lịch khám của bạn lúc %s đã được tạo.', (string)$appointment['scheduled_at'])
-        );
-        if ($appointment['status'] === 'confirmed'
-            && $this->fetchTable('ClinicSettings')->find()->firstOrFail()->auto_email_confirmation) {
-            (new AppointmentNotificationService())->queueConfirmation((int)$appointment['id']);
-        }
-
         return $this->respond([
             'appointment' => $appointment,
-            'notification_warning' => $notificationDelivered
-                ? null
-                : 'Lịch đã được đặt, nhưng thông báo trong ứng dụng chưa gửi được.',
+            'notification_status' => 'queued',
         ], 201);
     }
 

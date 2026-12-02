@@ -11,6 +11,7 @@ use Cake\Routing\RouteBuilder;
  */
 return function (RouteBuilder $routes): void {
     $routes->setExtensions(['json']);
+    $routes->get('/health', ['controller' => 'Health', 'action' => 'index']);
     $routes->post(
         '/internal/phase3-identity',
         ['controller' => 'Phase3Identity', 'action' => 'index']
@@ -20,6 +21,7 @@ return function (RouteBuilder $routes): void {
         $routes->setExtensions(['json']);
 
         // ---- Public (không cần đăng nhập) ----
+        $routes->get('/clinic-info', ['controller' => 'ClinicInfo', 'action' => 'index']);
         $routes->post('/auth/register', ['controller' => 'Auth', 'action' => 'register']);
         $routes->post('/auth/login', ['controller' => 'Auth', 'action' => 'login']);
         $routes->post('/auth/verify-email', ['controller' => 'Auth', 'action' => 'verifyEmail']);
@@ -27,6 +29,7 @@ return function (RouteBuilder $routes): void {
         $routes->post('/auth/request-otp', ['controller' => 'Auth', 'action' => 'requestOtp']);
         $routes->post('/auth/verify-otp', ['controller' => 'Auth', 'action' => 'verifyOtp']);
         $routes->post('/auth/refresh', ['controller' => 'Auth', 'action' => 'refresh']);
+        $routes->post('/auth/logout', ['controller' => 'Auth', 'action' => 'logout']);
 
         $routes->get('/specialties', ['controller' => 'Specialties', 'action' => 'index']);
         $routes->get('/articles', ['controller' => 'Articles', 'action' => 'index']);
@@ -42,6 +45,8 @@ return function (RouteBuilder $routes): void {
         $routes->post('/appointments', ['controller' => 'Appointments', 'action' => 'add']);
         $routes->post('/appointments/holds', ['controller' => 'Appointments', 'action' => 'createHold']);
         $routes->connect('/appointments/holds/{id}', ['controller' => 'Appointments', 'action' => 'releaseHold'], ['_method' => 'DELETE'])->setPass(['id']);
+        $routes->get('/appointments/{id}/doctor-transfer-slots', ['controller' => 'Appointments', 'action' => 'doctorTransferSlots'])->setPass(['id']);
+        $routes->connect('/appointments/{id}/transfer-doctor', ['controller' => 'Appointments', 'action' => 'transferDoctor'], ['_method' => 'PATCH'])->setPass(['id']);
         $routes->connect('/appointments/{id}', ['controller' => 'Appointments', 'action' => 'view'], ['_method' => 'GET'])->setPass(['id']);
         $routes->connect('/appointments/{id}/reschedule', ['controller' => 'Appointments', 'action' => 'reschedule'], ['_method' => 'PATCH'])->setPass(['id']);
         $routes->connect('/appointments/{id}/cancel', ['controller' => 'Appointments', 'action' => 'cancel'], ['_method' => 'PATCH'])->setPass(['id']);
@@ -61,6 +66,10 @@ return function (RouteBuilder $routes): void {
         // ---- Hồ sơ cá nhân bệnh nhân ----
         $routes->get('/patients/me', ['controller' => 'Patients', 'action' => 'me']);
         $routes->patch('/patients/me', ['controller' => 'Patients', 'action' => 'updateMe']);
+        $routes->get('/patients/me/medical-history', ['controller' => 'Patients', 'action' => 'medicalHistory']);
+        $routes->post('/patients/me/medical-history', ['controller' => 'Patients', 'action' => 'addMedicalHistory']);
+        $routes->patch('/patients/me/medical-history/{id}', ['controller' => 'Patients', 'action' => 'updateMedicalHistory'])->setPass(['id']);
+        $routes->get('/patients/me/encounters', ['controller' => 'Patients', 'action' => 'encounters']);
         $routes->post('/patients/me/avatar', ['controller' => 'Patients', 'action' => 'uploadAvatar']);
         $routes->post('/patients/me/allergies', ['controller' => 'Patients', 'action' => 'addAllergy']);
         $routes->patch('/patients/me/allergies/{id}', ['controller' => 'Patients', 'action' => 'updateAllergy'])->setPass(['id']);
@@ -85,6 +94,7 @@ return function (RouteBuilder $routes): void {
         // ---- Chatbot AI ----
         $routes->post('/chat/conversations', ['controller' => 'Chat', 'action' => 'startConversation']);
         $routes->post('/chat/conversations/{id}/messages', ['controller' => 'Chat', 'action' => 'sendMessage'])->setPass(['id']);
+        $routes->get('/chat/conversations/latest', ['controller' => 'Chat', 'action' => 'latestConversation']);
         $routes->get('/chat/conversations/{id}', ['controller' => 'Chat', 'action' => 'history'])->setPass(['id']);
 
         // ---- Doctor ----
@@ -100,15 +110,26 @@ return function (RouteBuilder $routes): void {
             $routes->get('/schedule', ['controller' => 'Schedule', 'action' => 'index']);
             $routes->post('/schedule', ['controller' => 'Schedule', 'action' => 'add']);
             $routes->delete('/schedule/{id}', ['controller' => 'Schedule', 'action' => 'delete'])->setPass(['id']);
+            $routes->get('/schedule-exceptions', ['controller' => 'Schedule', 'action' => 'exceptions']);
+            $routes->post('/schedule-exceptions', ['controller' => 'Schedule', 'action' => 'addException']);
+            $routes->delete('/schedule-exceptions/{id}', ['controller' => 'Schedule', 'action' => 'removeException'])->setPass(['id']);
 
             // Route nằm dưới /doctor nhưng dùng controller chung trong namespace Api.
             $routes->get('/appointments', ['prefix' => 'Api', 'controller' => 'Appointments', 'action' => 'myAppointments']);
-            $routes->get('/queue', ['prefix' => 'Api', 'controller' => 'Appointments', 'action' => 'doctorQueue']);
-            $routes->post('/queue/dispatch', ['prefix' => 'Api', 'controller' => 'Appointments', 'action' => 'dispatchNext']);
+            $routes->post('/appointments/{id}/late-arrival-confirmation', ['controller' => 'ClinicOperations', 'action' => 'confirmLateArrival'])->setPass(['id']);
+            $routes->get('/queue', ['controller' => 'ClinicOperations', 'action' => 'queue']);
+            $routes->post('/queue/dispatch', ['controller' => 'ClinicOperations', 'action' => 'dispatchNext']);
+            $routes->post('/queue-entries/{id}/accept', ['controller' => 'ClinicOperations', 'action' => 'accept'])->setPass(['id']);
+            $routes->get('/encounters/{id}', ['controller' => 'ClinicOperations', 'action' => 'view'])->setPass(['id']);
+            $routes->patch('/encounters/{id}/complete', ['controller' => 'ClinicOperations', 'action' => 'complete'])->setPass(['id']);
+            $routes->patch('/encounters/{id}/abandon', ['controller' => 'ClinicOperations', 'action' => 'abandon'])->setPass(['id']);
             $routes->patch('/appointments/{id}/note', ['prefix' => 'Api', 'controller' => 'Appointments', 'action' => 'saveNote'])->setPass(['id']);
 
             $routes->get('/patients', ['controller' => 'Patients', 'action' => 'index']);
             $routes->get('/patients/{id}', ['controller' => 'Patients', 'action' => 'view'])->setPass(['id']);
+            $routes->post('/patients/{id}/medical-history', ['controller' => 'Patients', 'action' => 'addMedicalHistory'])->setPass(['id']);
+            $routes->patch('/patients/{id}/medical-history/{historyId}/verify', ['controller' => 'Patients', 'action' => 'verifyMedicalHistory'])->setPass(['id', 'historyId']);
+            $routes->patch('/patients/{id}/allergies/{allergyId}/verify', ['controller' => 'Patients', 'action' => 'verifyAllergy'])->setPass(['id', 'allergyId']);
 
             $routes->get('/profile', ['controller' => 'Profile', 'action' => 'me']);
             $routes->patch('/profile', ['controller' => 'Profile', 'action' => 'updateMe']);
@@ -122,6 +143,15 @@ return function (RouteBuilder $routes): void {
 
         // ---- Admin ----
         $routes->prefix('Admin', function (RouteBuilder $routes): void {
+            $routes->get('/schedules', ['controller' => 'Schedules', 'action' => 'index']);
+            $routes->post('/schedules', ['controller' => 'Schedules', 'action' => 'add']);
+            $routes->patch('/schedules/{id}', ['controller' => 'Schedules', 'action' => 'edit'])->setPass(['id']);
+            $routes->delete('/schedules/{id}', ['controller' => 'Schedules', 'action' => 'delete'])->setPass(['id']);
+            $routes->get('/schedule-exceptions', ['controller' => 'Schedules', 'action' => 'exceptions']);
+            $routes->post('/schedule-exceptions', ['controller' => 'Schedules', 'action' => 'addException']);
+            $routes->patch('/schedule-exceptions/{id}/approve', ['controller' => 'Schedules', 'action' => 'approveException'])->setPass(['id']);
+            $routes->patch('/schedule-exceptions/{id}/reject', ['controller' => 'Schedules', 'action' => 'rejectException'])->setPass(['id']);
+            $routes->delete('/schedule-exceptions/{id}', ['controller' => 'Schedules', 'action' => 'removeException'])->setPass(['id']);
             $routes->get('/medications/prescriptions', ['controller' => 'Medications', 'action' => 'pendingPrescriptions']);
             $routes->get('/medications/prescriptions/history', ['controller' => 'Medications', 'action' => 'prescriptionHistory']);
             $routes->patch('/medications/prescriptions/{id}/dispense', ['controller' => 'Medications', 'action' => 'dispense'])->setPass(['id']);
@@ -143,8 +173,25 @@ return function (RouteBuilder $routes): void {
 
             $routes->get('/appointments', ['controller' => 'Appointments', 'action' => 'index']);
             $routes->get('/appointments/patients', ['controller' => 'Appointments', 'action' => 'patients']);
+            $routes->get('/patients', ['controller' => 'Patients', 'action' => 'index']);
+            $routes->post('/patients/search', ['controller' => 'Patients', 'action' => 'search']);
+            $routes->post('/patients', ['controller' => 'Patients', 'action' => 'add']);
+            $routes->get('/patients/{id}', ['controller' => 'Patients', 'action' => 'view'])->setPass(['id']);
+            $routes->patch('/patients/{id}', ['controller' => 'Patients', 'action' => 'edit'])->setPass(['id']);
+            $routes->post('/operations/check-ins', ['controller' => 'ClinicOperations', 'action' => 'checkIn']);
+            $routes->get('/operations/appointments/{id}/late-arrival', ['controller' => 'ClinicOperations', 'action' => 'lateArrival'])->setPass(['id']);
+            $routes->post('/operations/walk-ins', ['controller' => 'ClinicOperations', 'action' => 'walkIn']);
+            $routes->post('/operations/check-ins/{id}/readmission', ['controller' => 'ClinicOperations', 'action' => 'readmit'])->setPass(['id']);
+            $routes->get('/operations/queue', ['controller' => 'ClinicOperations', 'action' => 'queue']);
+            $routes->patch('/operations/queue-entries/{id}/call', ['controller' => 'ClinicOperations', 'action' => 'call'])->setPass(['id']);
+            $routes->patch('/operations/queue-entries/{id}/skip', ['controller' => 'ClinicOperations', 'action' => 'skip'])->setPass(['id']);
+            $routes->patch('/operations/queue-entries/{id}/requeue', ['controller' => 'ClinicOperations', 'action' => 'requeue'])->setPass(['id']);
+            $routes->patch('/operations/queue-entries/{id}/withdraw', ['controller' => 'ClinicOperations', 'action' => 'withdraw'])->setPass(['id']);
+            $routes->patch('/operations/queue-entries/{id}/no-show', ['controller' => 'ClinicOperations', 'action' => 'confirmNoShow'])->setPass(['id']);
             $routes->get('/appointments/queue', ['controller' => 'Appointments', 'action' => 'queue']);
             $routes->post('/appointments/walk-in', ['controller' => 'Appointments', 'action' => 'walkIn']);
+            $routes->get('/appointments/{id}/doctor-transfer-slots', ['controller' => 'Appointments', 'action' => 'doctorTransferSlots'])->setPass(['id']);
+            $routes->patch('/appointments/{id}/transfer-doctor', ['controller' => 'Appointments', 'action' => 'transferDoctor'])->setPass(['id']);
             $routes->patch('/appointments/{id}/approve', ['controller' => 'Appointments', 'action' => 'approve'])->setPass(['id']);
             $routes->patch('/appointments/{id}/reject-cancellation', ['controller' => 'Appointments', 'action' => 'rejectCancellation'])->setPass(['id']);
             $routes->patch('/appointments/{id}/cancel', ['controller' => 'Appointments', 'action' => 'cancel'])->setPass(['id']);

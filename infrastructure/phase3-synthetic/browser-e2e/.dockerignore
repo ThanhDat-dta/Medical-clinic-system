@@ -1,0 +1,8 @@
+*
+!package.json
+!package-lock.json
+!playwright.config.js
+!*.js
+!Dockerfile
+!frontend.Dockerfile
+!nginx.conf

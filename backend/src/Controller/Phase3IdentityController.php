@@ -30,7 +30,9 @@ final class Phase3IdentityController extends Controller
             'instance_id' => self::environmentValue(
                 'PHASE3_IDENTITY_INSTANCE_ID'
             ),
-            'database_name' => self::environmentValue('DB_DATABASE'),
+            'database_name' => self::environmentValue(
+                'PHASE3_IDENTITY_DB_DATABASE'
+            ),
         ];
 
         $headers = [
@@ -47,7 +49,7 @@ final class Phase3IdentityController extends Controller
             array $parameters = []
         ): array {
             /** @var \Cake\Database\Connection $connection */
-            $connection = ConnectionManager::get('default');
+            $connection = ConnectionManager::get('phase3_identity');
 
             return $connection
                 ->execute($query, $parameters)

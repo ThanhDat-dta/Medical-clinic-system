@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Menu, X, Phone, ChevronDown, LogOut, User as UserIcon } from "lucide-react";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
 import NotificationBell from "./NotificationBell";
 
 const NAV_LINKS = [

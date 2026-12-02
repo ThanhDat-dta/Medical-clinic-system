@@ -76,7 +76,7 @@ class WaitlistService
         return $this->getTableLocator()->get('AppointmentWaitlist')->find()
             ->contain(['Doctors.DoctorProfiles', 'Doctors.Specialties'])
             ->where(['patient_id' => $patientId, 'status IN' => ['waiting', 'offered']])
-            ->order(['created_at' => 'DESC'])
+            ->order(['AppointmentWaitlist.created_at' => 'DESC'])
             ->limit(50)
             ->all()
             ->toArray();

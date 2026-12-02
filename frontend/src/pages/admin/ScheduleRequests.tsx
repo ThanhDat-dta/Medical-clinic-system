@@ -1,17 +1,24 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, X, Clock } from "lucide-react";
 import { api } from "../../services/api";
 import type { ScheduleRequestGroup } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const WEEKDAY_LABEL = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 const SHIFT_LABEL: Record<string, string> = { morning: "Ca sáng", afternoon: "Ca chiều", evening: "Ca tối" };
 
+type ReviewAction =
+  | { kind: "approve-all" | "reject-all"; group: ScheduleRequestGroup }
+  | { kind: "approve" | "reject"; id: number };
+
 export default function AdminScheduleRequests() {
   const queryClient = useQueryClient();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const submissionLock = useRef(false);
 
-  const { data: requests, isLoading } = useQuery({
+  const { data: requests, isLoading, isError, error } = useQuery({
     queryKey: ["admin", "schedule-requests"],
     queryFn: async () => (await api.get<{ requests: ScheduleRequestGroup[] }>("/admin/schedule-requests")).data.requests,
   });
@@ -19,31 +26,43 @@ export default function AdminScheduleRequests() {
   const activeKey = selectedKey ?? requests?.[0]?.group_key;
   const active = requests?.find((g) => g.group_key === activeKey);
 
-  function invalidate() {
-    queryClient.invalidateQueries({ queryKey: ["admin", "schedule-requests"] });
-  }
+  const reviewMutation = useMutation({
+    mutationFn: async (action: ReviewAction) => {
+      if ("group" in action) {
+        return api.patch(`/admin/schedule-requests/${action.kind}`, {
+          doctor_id: action.group.doctor_id,
+          submitted_date: action.group.submitted_date,
+        });
+      }
+      return api.patch(`/admin/schedules/${action.id}/${action.kind}`);
+    },
+    retry: false,
+    onSuccess: async () => {
+      setMutationError(null);
+      await queryClient.invalidateQueries({ queryKey: ["admin", "schedule-requests"] });
+    },
+    onError: (failure) => {
+      setMutationError(getApiErrorMessage(failure, "Không thể xử lý yêu cầu ca làm việc."));
+    },
+    onSettled: () => {
+      submissionLock.current = false;
+    },
+  });
 
-  const approveAllMutation = useMutation({
-    mutationFn: async (g: ScheduleRequestGroup) =>
-      api.patch("/admin/schedule-requests/approve-all", { doctor_id: g.doctor_id, submitted_date: g.submitted_date }),
-    onSuccess: invalidate,
-  });
-  const rejectAllMutation = useMutation({
-    mutationFn: async (g: ScheduleRequestGroup) =>
-      api.patch("/admin/schedule-requests/reject-all", { doctor_id: g.doctor_id, submitted_date: g.submitted_date }),
-    onSuccess: invalidate,
-  });
-  const approveRowMutation = useMutation({
-    mutationFn: async (id: number) => api.patch(`/admin/schedules/${id}/approve`),
-    onSuccess: invalidate,
-  });
-  const rejectRowMutation = useMutation({
-    mutationFn: async (id: number) => api.patch(`/admin/schedules/${id}/reject`),
-    onSuccess: invalidate,
-  });
+  function submit(action: ReviewAction) {
+    if (submissionLock.current) return;
+    submissionLock.current = true;
+    setMutationError(null);
+    reviewMutation.mutate(action);
+  }
 
   return (
     <div className="grid lg:grid-cols-[360px_1fr] gap-6 items-start">
+      {(mutationError || isError) && (
+        <p role="alert" className="lg:col-span-2 text-sm text-danger">
+          {mutationError || getApiErrorMessage(error, "Không thể tải yêu cầu ca làm việc.")}
+        </p>
+      )}
       <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden">
         <div className="p-4 border-b border-gray-100">
           <p className="font-semibold text-gray-900">
@@ -66,7 +85,7 @@ export default function AdminScheduleRequests() {
               </span>
             </button>
           ))}
-          {!isLoading && (!requests || requests.length === 0) && (
+          {!isLoading && !isError && (!requests || requests.length === 0) && (
             <p className="text-center text-gray-400 text-sm py-10">Không có yêu cầu nào đang chờ duyệt.</p>
           )}
         </div>
@@ -82,13 +101,15 @@ export default function AdminScheduleRequests() {
             </div>
             <div className="flex gap-2">
               <button
-                onClick={() => approveAllMutation.mutate(active)}
+                onClick={() => submit({ kind: "approve-all", group: active })}
+                disabled={reviewMutation.isPending}
                 className="flex items-center gap-1.5 text-sm font-medium px-3 py-2 rounded-lg bg-success text-white"
               >
                 <Check className="w-4 h-4" /> Duyệt tất cả
               </button>
               <button
-                onClick={() => rejectAllMutation.mutate(active)}
+                onClick={() => submit({ kind: "reject-all", group: active })}
+                disabled={reviewMutation.isPending}
                 className="flex items-center gap-1.5 text-sm font-medium px-3 py-2 rounded-lg border border-danger/30 text-danger"
               >
                 <X className="w-4 h-4" /> Từ chối
@@ -111,10 +132,10 @@ export default function AdminScheduleRequests() {
                   )}
                 </div>
                 <div className="flex gap-2 shrink-0">
-                  <button onClick={() => approveRowMutation.mutate(r.id)} className="w-7 h-7 rounded-lg bg-success/10 text-success flex items-center justify-center">
+                  <button aria-label={`Duyệt ca ${r.id}`} disabled={reviewMutation.isPending} onClick={() => submit({ kind: "approve", id: r.id })} className="w-7 h-7 rounded-lg bg-success/10 text-success flex items-center justify-center">
                     <Check className="w-3.5 h-3.5" />
                   </button>
-                  <button onClick={() => rejectRowMutation.mutate(r.id)} className="w-7 h-7 rounded-lg bg-danger/10 text-danger flex items-center justify-center">
+                  <button aria-label={`Từ chối ca ${r.id}`} disabled={reviewMutation.isPending} onClick={() => submit({ kind: "reject", id: r.id })} className="w-7 h-7 rounded-lg bg-danger/10 text-danger flex items-center justify-center">
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>

@@ -1,0 +1,132 @@
+services:
+  postgres:
+    container_name: mcs-p0-20261102-postgres
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: mcs_p0
+      POSTGRES_USER: mcs_p0
+      POSTGRES_PASSWORD: ${P0_DB_PASSWORD:?Set a synthetic P0_DB_PASSWORD}
+    volumes:
+      - mcs-p0-20261102-pgdata:/var/lib/postgresql/data
+      - ./database:/p0/database:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - mcs-p0-20261102-backend
+
+  redis:
+    container_name: mcs-p0-20261102-redis
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - mcs-p0-20261102-redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - mcs-p0-20261102-backend
+
+  backend:
+    container_name: mcs-p0-20261102-backend
+    image: mcs-p0-backend:verification
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/backend.dev.Dockerfile
+    environment: &app-environment
+      APP_ENV: development
+      APP_DEBUG: "true"
+      APP_FULL_BASE_URL: http://127.0.0.1:${P0_BACKEND_PORT:-28080}
+      APP_FRONTEND_URL: http://127.0.0.1:${P0_FRONTEND_PORT:-25173}
+      APP_CORS_ALLOWED_ORIGINS: http://localhost:${P0_FRONTEND_PORT:-25173}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_DATABASE: mcs_p0
+      DB_USERNAME: mcs_p0
+      DB_PASSWORD: ${P0_DB_PASSWORD:?Set a synthetic P0_DB_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      SECURITY_SALT: ${P0_SECURITY_SALT:?Set a synthetic P0_SECURITY_SALT}
+      JWT_SECRET: ${P0_JWT_SECRET:?Set a synthetic P0_JWT_SECRET}
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      MAIL_PROVIDER: smtp_local
+      AI_PROVIDER: ollama
+      OLLAMA_BASE_URL: http://ollama:11434
+      SMS_PROVIDER: demo
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    ports:
+      - "127.0.0.1:${P0_BACKEND_PORT:-28080}:80"
+    networks:
+      - mcs-p0-20261102-edge
+      - mcs-p0-20261102-backend
+
+  frontend:
+    container_name: mcs-p0-20261102-frontend
+    image: mcs-p0-frontend:verification
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/frontend.dev.Dockerfile
+    environment:
+      VITE_API_BASE_URL: http://127.0.0.1:${P0_BACKEND_PORT:-28080}/api
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${P0_FRONTEND_PORT:-25173}:5173"
+    networks:
+      - mcs-p0-20261102-edge
+
+  mailpit:
+    container_name: mcs-p0-20261102-mailpit
+    image: axllent/mailpit:latest
+    profiles: ["email-test"]
+    ports:
+      - "127.0.0.1:${P0_MAILPIT_WEB_PORT:-28025}:8025"
+      - "127.0.0.1:${P0_MAILPIT_SMTP_PORT:-21025}:1025"
+    networks:
+      - mcs-p0-20261102-edge
+      - mcs-p0-20261102-backend
+
+  queue_worker:
+    container_name: mcs-p0-20261102-queue-worker
+    image: mcs-p0-backend:verification
+    profiles: ["email-test"]
+    command: ["php", "bin/cake.php", "queue_worker", "--queue=default", "--sleep=1", "--max-runs=0"]
+    working_dir: /var/www/html
+    environment: *app-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    networks:
+      - mcs-p0-20261102-backend
+      - mcs-p0-20261102-edge
+
+networks:
+  mcs-p0-20261102-edge:
+    name: mcs-p0-20261102-edge
+  mcs-p0-20261102-backend:
+    name: mcs-p0-20261102-backend
+    internal: true
+
+volumes:
+  mcs-p0-20261102-pgdata:
+    name: mcs-p0-20261102-pgdata
+  mcs-p0-20261102-redisdata:
+    name: mcs-p0-20261102-redisdata

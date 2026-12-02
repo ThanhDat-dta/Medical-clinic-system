@@ -1,4 +1,5 @@
 export type UserRole = "patient" | "doctor" | "admin" | "receptionist";
+export type IconComponent = import("lucide-react").LucideIcon;
 
 export interface AuthUser {
   id: number;
@@ -85,6 +86,19 @@ export interface DoctorScheduleRule extends DoctorSchedule {
   room?: string;
 }
 
+export interface DoctorScheduleException {
+  id: number;
+  doctor_id: number;
+  starts_at: string;
+  ends_at: string;
+  exception_type: "leave" | "blocked";
+  status: "pending" | "approved" | "rejected";
+  reason: string;
+  doctor?: Doctor;
+  created_by?: number;
+  reviewed_by?: number | null;
+}
+
 export interface ScheduleRequestGroup {
   group_key: string;
   doctor_id: number;
@@ -105,6 +119,7 @@ export interface DoctorOverviewStats {
 
 export interface DoctorPatientSummary {
   id: number;
+  patient_code?: string;
   full_name: string;
   date_of_birth?: string;
   gender?: "male" | "female" | "other";
@@ -145,13 +160,21 @@ export interface PatientAllergy {
   allergen: string;
   reaction?: string;
   severity?: "mild" | "moderate" | "severe";
+  source?: "patient_reported" | "clinician_recorded" | "legacy_record";
+  verification_status?: "unverified" | "verified";
+  verified_at?: string | null;
 }
 
 export interface PatientMedicalHistoryItem {
   id: number;
   condition_name: string;
+  history_type?: "condition" | "chronic_condition" | "surgical_history" | "family_history" | "medical_note";
   diagnosed_at?: string;
   status?: string;
+  source?: "patient_reported" | "clinician_recorded" | "legacy_record";
+  verification_status?: "unverified" | "verified";
+  verified_at?: string | null;
+  notes?: string | null;
 }
 
 export interface PatientMedicationItem {
@@ -171,8 +194,12 @@ export interface PatientProfile {
   blood_type?: string;
   weight_kg?: number;
   height_cm?: number;
+  patient_code?: string;
+  status?: "active" | "inactive";
   user?: { email?: string; phone?: string };
   patient_allergies?: PatientAllergy[];
+  patient_medical_history?: PatientMedicalHistoryItem[];
+  patient_medications?: PatientMedicationItem[];
   emergency_contacts?: EmergencyContact[];
 }
 
@@ -215,6 +242,51 @@ export interface Appointment {
     patient_medications?: PatientMedicationItem[];
   };
   medical_record?: MedicalRecord;
+}
+
+export interface DoctorQueueEntry {
+  id: number;
+  doctor_id: number;
+  service_date: string;
+  queue_number: number;
+  room_snapshot: string | null;
+  status: string;
+  called_at: string | null;
+  accepted_at: string | null;
+  source: string;
+  check_in_status: string;
+  previous_check_in_id: number | null;
+  appointment_id: number | null;
+  patient_id: number;
+  patient_code: string | null;
+  full_name: string;
+  date_of_birth: string | null;
+  encounter_id: number | null;
+  encounter_status: string | null;
+}
+
+export interface DoctorActiveEncounter {
+  id: number;
+  queue_entry_id: number;
+  status: string;
+}
+
+export interface DoctorQueueResponse {
+  date: string;
+  queue: DoctorQueueEntry[];
+  active_encounter: DoctorActiveEncounter | null;
+}
+
+export interface DoctorAcceptResponse {
+  encounter: {
+    id: number;
+    queue_entry_id: number;
+    status: string;
+  };
+}
+
+export interface DoctorDispatchResponse extends DoctorAcceptResponse {
+  queue: DoctorQueueEntry[];
 }
 
 export type ClinicReviewStatus = "pending" | "approved" | "rejected";
@@ -380,7 +452,7 @@ export interface AuditLog {
   action: string;
   entity_type?: string;
   entity_id?: number;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
   created_at: string;
   user?: { email?: string; phone?: string };
 }

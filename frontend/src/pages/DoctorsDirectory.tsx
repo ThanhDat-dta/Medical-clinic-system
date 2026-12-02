@@ -6,10 +6,10 @@ import {
   HeartPulse, Brain, Bone, Smile, Baby, ChevronDown, CalendarDays, Phone,
 } from "lucide-react";
 import { api } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
 import PublicNavbar from "../components/PublicNavbar";
 import PublicFooter from "../components/PublicFooter";
-import type { Specialty, Doctor } from "../types";
+import type { Specialty, Doctor, IconComponent } from "../types";
 
 /**
  * Trang danh sách + hồ sơ bác sĩ. Toàn bộ số liệu (kinh nghiệm, bệnh viện,
@@ -19,7 +19,7 @@ import type { Specialty, Doctor } from "../types";
  * nên đã bỏ thay vì hiển thị giả.
  */
 
-const SPECIALTY_ICON: Record<string, { icon: any; bg: string; fg: string }> = {
+const SPECIALTY_ICON: Record<string, { icon: IconComponent; bg: string; fg: string }> = {
   "noi-tong-quat": { icon: HeartPulse, bg: "bg-blue-50", fg: "text-blue-500" },
   "nhi-khoa": { icon: Baby, bg: "bg-emerald-50", fg: "text-emerald-500" },
   "san-phu-khoa": { icon: HeartPulse, bg: "bg-pink-50", fg: "text-pink-500" },
@@ -479,10 +479,10 @@ function DoctorDetailPanel({ doctor: d, onBook }: { doctor: Doctor; onBook: () =
 
       <div className="grid grid-cols-3 divide-x divide-gray-100 border-b border-gray-100">
         {[
-          [Users, d.patient_count ?? 0, "Bệnh nhân"],
-          [Award, `${d.doctor_profile?.years_of_experience ?? 0} năm`, "Kinh nghiệm"],
-          [MessageSquare, d.rating_count ?? 0, "Lượt đánh giá"],
-        ].map(([StatIcon, value, label]: any) => (
+          { icon: Users, value: d.patient_count ?? 0, label: "Bệnh nhân" },
+          { icon: Award, value: `${d.doctor_profile?.years_of_experience ?? 0} năm`, label: "Kinh nghiệm" },
+          { icon: MessageSquare, value: d.rating_count ?? 0, label: "Lượt đánh giá" },
+        ].map(({ icon: StatIcon, value, label }) => (
           <div key={label} className="text-center py-4">
             <StatIcon className="w-4 h-4 text-gray-400 mx-auto mb-1" />
             <p className="font-semibold text-gray-900">{value}</p>

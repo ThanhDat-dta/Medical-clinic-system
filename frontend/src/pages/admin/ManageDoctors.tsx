@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { Plus, Stethoscope } from "lucide-react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Pencil, Plus, Search, Stethoscope, UserRoundX } from "lucide-react";
 import { api } from "../../services/api";
+import { getApiErrorMessage, getApiErrorPayload } from "../../utils/apiError";
 import type { Specialty } from "../../types";
 
 interface CreatedDoctorCredentials {
@@ -12,14 +13,25 @@ interface CreatedDoctorCredentials {
 interface DoctorRow {
   id: number;
   license_number: string;
+  primary_specialty_id: number;
   employment_status: string;
   user: { email?: string; phone?: string };
   specialty?: { name: string };
-  doctor_profile?: { display_name: string; years_of_experience: number };
+  doctor_profile?: {
+    display_name: string;
+    years_of_experience: number;
+    consultation_fee?: number;
+    hospital_name?: string;
+    specialty_tags?: string;
+  };
 }
 
 export default function ManageDoctors() {
+  const queryClient = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
+  const [editingDoctor, setEditingDoctor] = useState<DoctorRow | null>(null);
+  const [deactivatingDoctor, setDeactivatingDoctor] = useState<DoctorRow | null>(null);
+  const [search, setSearch] = useState("");
   const [createdCredentials, setCreatedCredentials] = useState<CreatedDoctorCredentials | null>(null);
   const [form, setForm] = useState({
     display_name: "",
@@ -35,7 +47,7 @@ export default function ManageDoctors() {
   });
   const [formError, setFormError] = useState<string | null>(null);
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-doctors"],
     queryFn: async () => (await api.get<{ doctors: DoctorRow[] }>("/admin/doctors")).data.doctors,
   });
@@ -65,16 +77,46 @@ export default function ManageDoctors() {
         specialty_tags: "",
       });
     },
-    onError: (error: any) => {
-      const status = error?.response?.status;
-      const message = error?.response?.data?.error;
+    onError: (error: unknown) => {
+      const payload = getApiErrorPayload(error);
+      const status = payload?.status;
+      const message = getApiErrorMessage(error, "Không thể tạo bác sĩ. Vui lòng kiểm tra lại thông tin.");
       setFormError(
         status === 409
           ? message ?? "Email hoặc số điện thoại đã tồn tại. Vui lòng dùng thông tin khác."
-          : message ?? "Không thể tạo bác sĩ. Vui lòng kiểm tra lại thông tin."
+          : message
       );
     },
   });
+
+  const editMutation = useMutation({
+    mutationFn: async ({ doctorId, payload }: { doctorId: number; payload: Record<string, string | number> }) =>
+      api.patch(`/admin/doctors/${doctorId}`, payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin-doctors"] });
+      setEditingDoctor(null);
+      setFormError(null);
+    },
+    onError: (mutationError: unknown) =>
+      setFormError(getApiErrorMessage(mutationError, "Không thể cập nhật thông tin bác sĩ.")),
+  });
+  const deactivateMutation = useMutation({
+    mutationFn: async (doctor: DoctorRow) => api.delete(`/admin/doctors/${doctor.id}`),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin-doctors"] });
+      setDeactivatingDoctor(null);
+    },
+    onError: (mutationError: unknown) =>
+      setFormError(getApiErrorMessage(mutationError, "Không thể ngừng hoạt động bác sĩ.")),
+  });
+
+  const filteredDoctors = (data ?? []).filter((doctor) => [
+    doctor.doctor_profile?.display_name,
+    doctor.license_number,
+    doctor.specialty?.name,
+    doctor.user?.email,
+    doctor.user?.phone,
+  ].some((value) => value?.toLocaleLowerCase("vi").includes(search.trim().toLocaleLowerCase("vi"))));
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -111,6 +153,45 @@ export default function ManageDoctors() {
     });
   }
 
+  function openEdit(doctor: DoctorRow) {
+    setFormError(null);
+    setCreatedCredentials(null);
+    setEditingDoctor(doctor);
+    setForm({
+      display_name: doctor.doctor_profile?.display_name ?? "",
+      email: "",
+      phone: "",
+      temporary_password: "",
+      license_number: doctor.license_number,
+      primary_specialty_id: String(doctor.primary_specialty_id ?? ""),
+      years_of_experience: String(doctor.doctor_profile?.years_of_experience ?? ""),
+      consultation_fee: String(doctor.doctor_profile?.consultation_fee ?? ""),
+      hospital_name: doctor.doctor_profile?.hospital_name ?? "",
+      specialty_tags: doctor.doctor_profile?.specialty_tags ?? "",
+    });
+  }
+
+  function handleEditSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFormError(null);
+    if (!editingDoctor || !form.display_name.trim() || !form.license_number.trim() || !form.primary_specialty_id) {
+      setFormError("Vui lòng nhập tên, số chứng chỉ và chuyên khoa.");
+      return;
+    }
+    editMutation.mutate({
+      doctorId: editingDoctor.id,
+      payload: {
+        display_name: form.display_name.trim(),
+        license_number: form.license_number.trim(),
+        primary_specialty_id: Number(form.primary_specialty_id),
+        years_of_experience: form.years_of_experience ? Number(form.years_of_experience) : 0,
+        consultation_fee: form.consultation_fee ? Number(form.consultation_fee) : 300000,
+        hospital_name: form.hospital_name.trim(),
+        specialty_tags: form.specialty_tags.trim(),
+      },
+    });
+  }
+
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -123,7 +204,27 @@ export default function ManageDoctors() {
         </button>
       </div>
 
-      <div className="bg-white dark:bg-darksurface rounded-xl border border-gray-100 dark:border-gray-800 overflow-hidden">
+      {isError && (
+        <div role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">
+          {getApiErrorMessage(error, "Không thể tải danh sách bác sĩ.")}
+          <button type="button" onClick={() => void refetch()} className="ml-2 font-semibold underline">Thử lại</button>
+        </div>
+      )}
+      {formError && !showAdd && !editingDoctor && (
+        <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{formError}</p>
+      )}
+
+      <label className="relative block max-w-lg">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Tìm bác sĩ, chuyên khoa, CCHN, email hoặc điện thoại..."
+          className="w-full rounded-lg border border-gray-200 py-2.5 pl-10 pr-3 text-sm"
+        />
+      </label>
+
+      <div className="bg-white dark:bg-darksurface rounded-xl border border-gray-100 dark:border-gray-800 overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400 text-left">
             <tr>
@@ -132,18 +233,19 @@ export default function ManageDoctors() {
               <th className="px-4 py-3 font-medium">Số CCHN</th>
               <th className="px-4 py-3 font-medium">Liên hệ</th>
               <th className="px-4 py-3 font-medium">Trạng thái</th>
+              <th className="px-4 py-3 font-medium">Thao tác</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
             {isLoading &&
               [1, 2, 3].map((i) => (
                 <tr key={i}>
-                  <td colSpan={5} className="px-4 py-3">
+                  <td colSpan={6} className="px-4 py-3">
                     <div className="skeleton h-6 w-full" />
                   </td>
                 </tr>
               ))}
-            {data?.map((d) => (
+            {filteredDoctors.map((d) => (
               <tr key={d.id}>
                 <td className="px-4 py-3 flex items-center gap-2">
                   <Stethoscope className="w-4 h-4 text-gray-400" />
@@ -163,8 +265,31 @@ export default function ManageDoctors() {
                     {d.employment_status === "active" ? "Đang làm việc" : "Ngừng hoạt động"}
                   </span>
                 </td>
+                <td className="px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(d)}
+                      className="inline-flex items-center gap-1 rounded border border-gray-200 px-2 py-1 text-xs font-medium text-gray-700"
+                    >
+                      <Pencil className="h-3 w-3" /> Sửa
+                    </button>
+                    {d.employment_status === "active" && (
+                      <button
+                        type="button"
+                        onClick={() => { setFormError(null); setDeactivatingDoctor(d); }}
+                        className="inline-flex items-center gap-1 rounded border border-danger/30 px-2 py-1 text-xs font-medium text-danger"
+                      >
+                        <UserRoundX className="h-3 w-3" /> Ngừng
+                      </button>
+                    )}
+                  </div>
+                </td>
               </tr>
             ))}
+            {!isLoading && !isError && filteredDoctors.length === 0 && (
+              <tr><td colSpan={6} className="px-4 py-8 text-center text-sm text-gray-500">Không có bác sĩ phù hợp.</td></tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -229,6 +354,75 @@ export default function ManageDoctors() {
             </div>
           </form>
           )}
+        </div>
+      )}
+      {editingDoctor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <button
+            type="button"
+            aria-label="Đóng sửa bác sĩ"
+            className="absolute inset-0 bg-black/40"
+            onClick={() => setEditingDoctor(null)}
+          />
+          <form onSubmit={handleEditSubmit} className="relative z-10 max-h-[90vh] w-[720px] max-w-[calc(100%-2rem)] overflow-y-auto rounded-xl bg-white p-6">
+            <h3 className="mb-4 text-lg font-semibold">Cập nhật bác sĩ</h3>
+            {formError && <p role="alert" className="mb-3 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{formError}</p>}
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-sm text-gray-700">Tên hiển thị
+                <input required value={form.display_name} onChange={(event) => setForm({ ...form, display_name: event.target.value })} className="mt-1 w-full rounded border p-2" />
+              </label>
+              <label className="text-sm text-gray-700">Số chứng chỉ hành nghề
+                <input required value={form.license_number} onChange={(event) => setForm({ ...form, license_number: event.target.value })} className="mt-1 w-full rounded border p-2" />
+              </label>
+              <label className="text-sm text-gray-700">Chuyên khoa
+                <select required value={form.primary_specialty_id} onChange={(event) => setForm({ ...form, primary_specialty_id: event.target.value })} className="mt-1 w-full rounded border bg-white p-2">
+                  <option value="">-- Chọn chuyên khoa --</option>
+                  {specialties.map((specialty) => <option key={specialty.id} value={specialty.id}>{specialty.name}</option>)}
+                </select>
+              </label>
+              <label className="text-sm text-gray-700">Số năm kinh nghiệm
+                <input type="number" min="0" value={form.years_of_experience} onChange={(event) => setForm({ ...form, years_of_experience: event.target.value })} className="mt-1 w-full rounded border p-2" />
+              </label>
+              <label className="text-sm text-gray-700">Phí khám (VND)
+                <input type="number" min="0" value={form.consultation_fee} onChange={(event) => setForm({ ...form, consultation_fee: event.target.value })} className="mt-1 w-full rounded border p-2" />
+              </label>
+              <label className="text-sm text-gray-700">Cơ sở
+                <input value={form.hospital_name} onChange={(event) => setForm({ ...form, hospital_name: event.target.value })} className="mt-1 w-full rounded border p-2" />
+              </label>
+              <label className="col-span-2 text-sm text-gray-700">Tags chuyên môn
+                <input value={form.specialty_tags} onChange={(event) => setForm({ ...form, specialty_tags: event.target.value })} className="mt-1 w-full rounded border p-2" />
+              </label>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingDoctor(null)} className="rounded border px-4 py-2">Hủy</button>
+              <button type="submit" disabled={editMutation.isPending} className="rounded bg-primary px-4 py-2 text-white disabled:opacity-60">
+                {editMutation.isPending ? "Đang lưu..." : "Lưu thay đổi"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {deactivatingDoctor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div className="absolute inset-0 bg-black/40" />
+          <div role="dialog" aria-modal="true" aria-labelledby="deactivate-doctor-title" className="relative z-10 w-[460px] max-w-[calc(100%-2rem)] rounded-xl bg-white p-6">
+            <h3 id="deactivate-doctor-title" className="text-lg font-semibold">Ngừng hoạt động bác sĩ?</h3>
+            <p className="mt-2 text-sm text-gray-600">
+              Tài khoản của {deactivatingDoctor.doctor_profile?.display_name} sẽ được vô hiệu hóa theo API hiện có. Dữ liệu lịch sử không bị xóa.
+            </p>
+            {deactivateMutation.isError && <p role="alert" className="mt-3 text-sm text-danger">{getApiErrorMessage(deactivateMutation.error, "Không thể ngừng hoạt động bác sĩ.")}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setDeactivatingDoctor(null)} className="rounded border px-4 py-2">Hủy</button>
+              <button
+                type="button"
+                onClick={() => deactivateMutation.mutate(deactivatingDoctor)}
+                disabled={deactivateMutation.isPending}
+                className="rounded bg-danger px-4 py-2 text-white disabled:opacity-60"
+              >
+                {deactivateMutation.isPending ? "Đang cập nhật..." : "Xác nhận ngừng"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

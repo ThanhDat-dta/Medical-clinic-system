@@ -2,13 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { ChevronLeft, Clock, Eye, HeartPulse, Brain, Baby, Smile, Sparkles, ShieldPlus, Utensils, Newspaper } from "lucide-react";
 import { api } from "../services/api";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
 import PublicNavbar from "../components/PublicNavbar";
 import PublicFooter from "../components/PublicFooter";
-import type { Article } from "../types";
+import type { Article, IconComponent } from "../types";
 import { articleCoverImage, articleGalleryImages } from "../utils/articleImages";
 
-const CATEGORY_STYLE: Record<string, { icon: any; bg: string }> = {
+const CATEGORY_STYLE: Record<string, { icon: IconComponent; bg: string }> = {
   "Tim mạch": { icon: HeartPulse, bg: "bg-rose-500" },
   "Thần kinh": { icon: Brain, bg: "bg-violet-500" },
   "Sức khỏe trẻ em": { icon: Baby, bg: "bg-amber-500" },

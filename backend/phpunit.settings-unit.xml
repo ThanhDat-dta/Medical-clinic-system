@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<phpunit
+    bootstrap="vendor/autoload.php"
+    colors="true"
+    stopOnFailure="true"
+    stopOnError="true"
+    cacheDirectory="tmp/phpunit-settings-unit-cache"
+>
+    <testsuites>
+        <testsuite name="Settings controller isolated unit test">
+            <file>tests/TestCase/Controller/SettingsControllerTransactionTest.php</file>
+        </testsuite>
+    </testsuites>
+</phpunit>

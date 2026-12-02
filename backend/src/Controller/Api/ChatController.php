@@ -6,6 +6,7 @@ namespace App\Controller\Api;
 use App\Controller\AppController;
 use App\Service\ChatAiService;
 use RuntimeException;
+use App\Service\ClinicTransactionOutcomeException;
 
 /**
  * ChatController - chatbot AI tư vấn/hỏi đáp cho bệnh nhân.
@@ -39,51 +40,166 @@ class ChatController extends AppController
         return $this->respond(['conversation' => $conversation], 201);
     }
 
+    
     public function sendMessage($id)
     {
         $this->requireRole(['patient']);
+
         $message = $this->request->getData('message');
+        $idempotencyKey = trim(
+            $this->request->getHeaderLine('Idempotency-Key')
+        );
+
+        if (
+            $idempotencyKey === ''
+            || strlen($idempotencyKey) > 128
+            || preg_match('/\A[\x21-\x7E]{1,128}\z/', $idempotencyKey) !== 1
+        ) {
+            return $this->respondError(
+                'IDEMPOTENCY_KEY_INVALID',
+                422
+            );
+        }
 
         if (!is_string($message) || trim($message) === '') {
-            return $this->respondError('Nội dung tin nhắn không được để trống.', 422);
+            return $this->respondError(
+                'CHAT_MESSAGE_INVALID',
+                422
+            );
         }
+
         if (preg_match('//u', $message) !== 1) {
-            return $this->respondError('Nội dung tin nhắn không đúng định dạng UTF-8.', 422);
+            return $this->respondError(
+                'CHAT_MESSAGE_INVALID_UTF8',
+                422
+            );
         }
+
         $messageLength = function_exists('mb_strlen')
             ? mb_strlen($message, 'UTF-8')
             : (preg_match_all('/./us', $message, $matches) ?: strlen($message));
+
         if ($messageLength > 1000) {
-            return $this->respondError('Tin nhắn quá dài. Vui lòng giới hạn trong 1000 ký tự.', 422);
+            return $this->respondError(
+                'CHAT_MESSAGE_TOO_LONG',
+                422
+            );
         }
 
         try {
-            $result = $this->chatService->sendMessage((int)$id, $this->currentUserId(), $message);
-            return $this->respond(['reply' => $result['content']]);
+            $result = $this->chatService->sendMessage(
+                (int)$id,
+                $this->currentUserId(),
+                $message,
+                $idempotencyKey
+            );
+
+            $this->logSensitiveAccess(
+                'send_ai_conversation_message',
+                'AiConversation',
+                (int)$id,
+                true
+            );
+
+            return $this->respond([
+                'reply' => $result['content'],
+                'request_status' => 'completed',
+            ]);
+        } catch (ClinicTransactionOutcomeException $e) {
+            return $this->respondTransactionOutcome($e);
         } catch (RuntimeException $e) {
-            $errorMessage = $e->getMessage();
-            if (str_contains($errorMessage, 'không vượt quá 1000 ký tự')) {
-                return $this->respondError($errorMessage, 422);
-            }
-            $isQuotaError = str_contains($errorMessage, 'giới hạn sử dụng chatbot')
-                || str_contains($errorMessage, 'chatbot usage limit');
-            $isConfigurationError = str_contains($errorMessage, 'OPENAI_API_KEY');
-            $isBillingError = str_contains($errorMessage, 'hết credits');
-            $isProviderError = str_contains($errorMessage, 'Ollama')
-                || str_contains($errorMessage, 'AI_PROVIDER');
+            $errorCode = preg_match('/^[A-Z][A-Z0-9_]{0,79}$/', $e->getMessage())
+                ? $e->getMessage()
+                : 'UNCLASSIFIED';
 
-            if ($isConfigurationError) {
-                $responseMessage = 'Chatbot AI chưa được cấu hình. Quản trị viên cần thêm OPENAI_API_KEY vào backend/.env rồi khởi động lại backend.';
-            } elseif ($isProviderError || $isBillingError || $isQuotaError) {
-                $responseMessage = $errorMessage;
-            } else {
-                $responseMessage = 'Chatbot AI hiện chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ quản trị viên để kiểm tra cấu hình AI.';
+            if ($errorCode === 'CHAT_IDEMPOTENCY_CONFLICT') {
+                return $this->respondError($errorCode, 409);
             }
 
-            $statusCode = $isQuotaError ? 429 : ($isBillingError ? 402 : 503);
+            if ($errorCode === 'CHAT_REQUEST_PENDING') {
+                return $this->respondError($errorCode, 202, [
+                    'automatic_retry' => false,
+                ]);
+            }
 
-            return $this->respondError($responseMessage, $statusCode);
+            if ($errorCode === 'CHAT_REQUEST_UNKNOWN') {
+                return $this->respondError($errorCode, 503, [
+                    'automatic_retry' => false,
+                ]);
+            }
+
+            if ($errorCode === 'CHAT_RESULT_EXPIRED') {
+                return $this->respondError($errorCode, 410);
+            }
+
+            if ($errorCode === 'CHAT_QUOTA_EXCEEDED') {
+                return $this->respondError($errorCode, 429);
+            }
+
+            if ($errorCode === 'OPENAI_INSUFFICIENT_CREDITS') {
+                return $this->respondError($errorCode, 402);
+            }
+
+            if (in_array($errorCode, [
+                'CHAT_MESSAGE_INVALID',
+                'CHAT_MESSAGE_INVALID_UTF8',
+                'CHAT_MESSAGE_TOO_LONG',
+                'AI_PROMPT_TOO_LARGE',
+            ], true)) {
+                return $this->respondError($errorCode, 422);
+            }
+
+            if (str_contains($errorCode, 'không có quyền truy cập')) {
+                $this->logSensitiveAccess(
+                    'send_ai_conversation_message',
+                    'AiConversation',
+                    (int)$id,
+                    false
+                );
+
+                return $this->respondError(
+                    'CHAT_CONVERSATION_NOT_FOUND',
+                    404
+                );
+            }
+
+            $this->log(
+                sprintf(
+                    'ChatAI request failed: exception=%s code=%s conversation_id=%d',
+                    get_class($e),
+                    $errorCode,
+                    (int)$id
+                ),
+                'error'
+            );
+
+            return $this->respondError(
+                'CHAT_AI_UNAVAILABLE',
+                503
+            );
         }
+    }
+
+    public function latestConversation()
+    {
+        $this->requireRole(['patient']);
+
+        $conversation = $this->chatService->getLatestConversation(
+            $this->currentUserId()
+        );
+
+        if ($conversation !== null) {
+            $this->logSensitiveAccess(
+                'view_ai_conversation',
+                'AiConversation',
+                $conversation['id'],
+                true
+            );
+        }
+
+        return $this->respond([
+            'conversation' => $conversation,
+        ]);
     }
 
     public function history($id)
@@ -92,9 +208,11 @@ class ChatController extends AppController
         try {
             $history = $this->chatService->getHistory((int)$id, $this->currentUserId());
         } catch (RuntimeException $e) {
+            $this->logSensitiveAccess('view_ai_conversation', 'AiConversation', (int)$id, false);
             return $this->respondError($e->getMessage(), 404);
         }
 
+        $this->logSensitiveAccess('view_ai_conversation', 'AiConversation', (int)$id, true);
         return $this->respond(['messages' => $history]);
     }
 }

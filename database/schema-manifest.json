@@ -1,0 +1,378 @@
+{
+    "format_version":  1,
+    "status":  "CONFIRMED",
+    "blockers":  [
+
+                 ],
+    "operator_baseline_decision":  {
+                                       "status":  "CONFIRMED",
+                                       "selected_path":  "database/migrations/production_setup.sql",
+                                       "seed_policy":  "Do not run database/seeds/seed.sql for the Phase 3 synthetic baseline.",
+                                       "confirmation":  "Operator explicitly selected production_setup.sql as the no-seed baseline for a synthetic PostgreSQL database.",
+                                       "source":  "User confirmation in the current task."
+                                   },
+    "baseline_comparison":  {
+                                "common_schema_inputs": "Both setup scripts include the same 31 schema files in exactly the same order.",
+                                "setup_only_input":  {
+                                                         "path":  "database/seeds/seed.sql",
+                                                         "position":  "After schema.sql and before schema_v2_additions.sql",
+                                                         "effects":  [
+                                                                         "Adds demo specialties, staff accounts, five doctors and profiles, weekday schedules, medication/disease catalog rows, and three demo patient accounts/records.",
+                                                                         "Those rows advance the corresponding serial/bigserial sequences.",
+                                                                         "Later migrations conditionally update or add data using these rows; schema_v2_additions.sql creates a variable number of demo reviews using random ratings, and schema_v7_admin_portal_2.sql adds demo schedules/qualifications for matching demo email addresses."
+                                                                     ]
+                                                     },
+                                "common_migration_data_effects":  [
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v2_additions.sql",
+                                                                          "effect":  "Updates existing doctor profiles and inserts sample doctor reviews from the doctors/patients present at this point. In the selected no-demo-seed path, seed-dependent rows may be absent; review inserts depend on pre-existing rows."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v4_articles.sql",
+                                                                          "effect":  "Inserts fixed sample articles; doctor-authored examples are conditional on matching seeded doctor accounts, while admin-authored examples are inserted directly."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v5_doctor_portal.sql",
+                                                                          "effect":  "Backfills room labels on existing doctor schedules and default rooms on existing doctor profiles where those values are NULL."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v6_admin_portal.sql",
+                                                                          "effect":  "Updates inventory fields on medications whose names match the built-in sample catalog."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v7_admin_portal_2.sql",
+                                                                          "effect":  "Creates clinic_settings row 1; adds sample Saturday schedules and qualifications only for matching demo doctor emails; changes statuses on matching sample articles."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v7_default_doctor_schedules.sql",
+                                                                          "effect":  "Adds weekday morning and afternoon schedules for every active doctor already present."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v8_chat_knowledge.sql",
+                                                                          "effect":  "Inserts clinic contact/opening-hours knowledge derived from clinic_settings and inserts fixed knowledge-base entries when titles are absent."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v9_article_images.sql",
+                                                                          "effect":  "Backfills article cover and content image values for existing articles."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v10_admin_article_publishing.sql",
+                                                                          "effect":  "Changes pending admin-authored articles to published."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v11_medication_inventory.sql",
+                                                                          "effect":  "Backfills medication/prescription quantities and creates opening stock-movement rows for existing medications with positive stock."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v14_appointment_cancellation_requests.sql",
+                                                                          "effect":  "Backfills cancellation-request timestamps on qualifying existing doctor-cancelled pending appointments."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v20_notification_queue_reliability.sql",
+                                                                          "effect":  "Marks legacy running queued jobs without lease metadata as failed; this is a data-dependent update."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v21_notification_delivery_reconciliation.sql",
+                                                                          "effect":  "Changes queued jobs with prior attempts to retry_wait and adds delivery-attempt schema."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v22_patient_medical_history_provenance.sql",
+                                                                          "effect":  "Marks existing allergies verified when verified_at is present; duplicate allergy checks can stop migration application."
+                                                                      },
+                                                                      {
+                                                                          "path":  "database/migrations/schema_v23_reception_operations.sql",
+                                                                          "effect":  "Conditionally backfills legacy check-ins, queue entries/events, encounters, daily sequence values, and medical-record encounter/status links from qualifying existing appointments and records. On a genuinely new no-seed baseline, those legacy rows should not be present, but this requires runtime verification."
+                                                                      }
+                                                                  ],
+                                "data_dependent_migration_checks":  [
+                                                                        "schema_v17_appointment_idempotency_and_overlap.sql rejects existing overlapping active appointments before installing overlap protection.",
+                                                                        "schema_v22_patient_medical_history_provenance.sql rejects duplicate patient/allergen pairs before creating its unique index.",
+                                                                        "schema_v23_reception_operations.sql validates pre-existing medical-record visit-link/status constraints after its conditional backfill."
+                                                                    ],
+                                "schema_object_comparison":  "Because both paths apply the same schema files in the same order, they issue the same table, index, constraint, trigger, function, extension, and sequence declarations when each run succeeds. The seed changes row contents and sequence values, and data-dependent checks/backfills can affect whether a run succeeds; a source-only comparison cannot prove runtime object catalogs.",
+                                "synthetic_baseline_recommendation":  {
+                                                                          "path":  "database/migrations/production_setup.sql",
+                                                                          "reason":  "Operator selected this path for a newly created, isolated synthetic database; it omits database/seeds/seed.sql and therefore avoids importing the development/demo accounts and patient fixtures. The integration suite should create its own isolated synthetic actors, patient, active doctor/specialty, approved in-date schedule with room, and workflow records.",
+                                                                          "qualification":  "This path still inserts migration-defined application content/settings and runs migration backfills; it is not an empty database or a proof of runtime success. Do not copy data from any existing database."
+                                                                      },
+                                "minimum_clinic_operations_fixture":  {
+                                                                          "rows":  [
+                                                                                       "actor user with a permitted synthetic role",
+                                                                                       "active doctor user, specialty, doctor, and approved schedule covering the test service date/time with a non-empty room",
+                                                                                       "synthetic patient (patient user is not required by the v23 nullable user_id schema)",
+                                                                                       "appointment only for appointment-check-in cases; otherwise the service creates the check-in and queue entry",
+                                                                                       "linked medical record for encounter completion"
+                                                                                   ],
+                                                                          "required_schema":  [
+                                                                                                  "users",
+                                                                                                  "specialties",
+                                                                                                  "patients",
+                                                                                                  "doctors",
+                                                                                                  "doctor_schedules",
+                                                                                                  "doctor_schedule_exceptions",
+                                                                                                  "clinic_settings",
+                                                                                                  "appointments",
+                                                                                                  "check_ins",
+                                                                                                  "queue_daily_sequences",
+                                                                                                  "queue_entries",
+                                                                                                  "queue_entry_events",
+                                                                                                  "clinic_operation_idempotency",
+                                                                                                  "audit_logs",
+                                                                                                  "encounters",
+                                                                                                  "medical_records"
+                                                                                              ],
+                                                                          "workflow_note":  "Readmission additionally requires a prior check-in/queue entry in an allowed terminal state; encounter completion requires a called queue entry accepted into an encounter and a linked draft medical record. These are synthetic fixtures, not baseline seed rows."
+                                                                      }
+                            },
+    "ordering_evidence":  {
+                              "source":  [
+                                             "database/setup.sql",
+                                             "database/migrations/production_setup.sql"
+                                         ],
+                              "agreement": "Both scripts list all 31 schema files in the same relative order.",
+                              "branch_notes":  [
+                                                   "Both v7 files are explicitly ordered: schema_v7_admin_portal_2.sql then schema_v7_default_doctor_schedules.sql.",
+                                                   "Both v8 clinic_reviews and queue_jobs files are explicitly ordered before v9.",
+                                                   "schema_v8_chat_knowledge.sql is explicitly included after v16 and before v17 in both scripts; its filename version does not establish a different order.",
+                                                   "schema_v27_late_arrival_defer_idempotency.sql replaces the v24 operation constraint after v26, preserving its operations and adding late_arrival_defer.",
+                                                   "No schema file is identified as superseded by either setup script. Additive/altering behavior is described per file, not treated as replacement.",
+                                                   "schema_v28_chat_ai_idempotency_reservations.sql adds Chat AI request idempotency and usage reservation tables after v27."
+                                               ]
+                          },
+    "setup_scripts":  [
+                          {
+                              "path":  "database/setup.sql",
+                              "sha256":  "232BBB2B405E61851E70F70C0FCC900C16E8C2A3D9858670FD232EED45920EA8"
+                          },
+                          {
+                              "path":  "database/migrations/production_setup.sql",
+                              "sha256":  "0EA9DAB7C68D885E2743FC053198599EF0DB5268245A9E4108906CAEF8F6F325"
+                          },
+                          {
+                              "path":  "database/seeds/seed.sql",
+                              "sha256":  "657B1FDC86C6C238470D0F2CE6D7DE48D0717324F212DDD548A74B62D81E6068",
+                              "role":  "setup-only seed input; not a schema migration"
+                          }
+                      ],
+    "execution_order":  [
+                            "database/migrations/schema.sql",
+                            "database/migrations/schema_v2_additions.sql",
+                            "database/migrations/schema_v3_patient_profile.sql",
+                            "database/migrations/schema_v4_articles.sql",
+                            "database/migrations/schema_v5_doctor_portal.sql",
+                            "database/migrations/schema_v6_admin_portal.sql",
+                            "database/migrations/schema_v7_admin_portal_2.sql",
+                            "database/migrations/schema_v7_default_doctor_schedules.sql",
+                            "database/migrations/schema_v8_clinic_reviews.sql",
+                            "database/migrations/schema_v8_queue_jobs.sql",
+                            "database/migrations/schema_v9_article_images.sql",
+                            "database/migrations/schema_v10_admin_article_publishing.sql",
+                            "database/migrations/schema_v11_medication_inventory.sql",
+                            "database/migrations/schema_v12_email_verification_codes.sql",
+                            "database/migrations/schema_v13_schedule_status.sql",
+                            "database/migrations/schema_v14_appointment_cancellation_requests.sql",
+                            "database/migrations/schema_v15_appointment_waitlist.sql",
+                            "database/migrations/schema_v16_hybrid_queue.sql",
+                            "database/migrations/schema_v8_chat_knowledge.sql",
+                            "database/migrations/schema_v17_appointment_idempotency_and_overlap.sql",
+                            "database/migrations/schema_v18_auth_refresh_and_booking_outbox.sql",
+                            "database/migrations/schema_v19_doctor_schedule_exceptions.sql",
+                            "database/migrations/schema_v20_notification_queue_reliability.sql",
+                            "database/migrations/schema_v21_notification_delivery_reconciliation.sql",
+                            "database/migrations/schema_v22_patient_medical_history_provenance.sql",
+                            "database/migrations/schema_v23_reception_operations.sql",
+                            "database/migrations/schema_v24_phase3_supplementary_policies.sql",
+                            "database/migrations/schema_v25_patient_idempotency_snapshot.sql",
+                            "database/migrations/schema_v26_doctor_row_lock_function.sql",
+                            "database/migrations/schema_v27_late_arrival_defer_idempotency.sql",
+                            "database/migrations/schema_v28_chat_ai_idempotency_reservations.sql"
+                        ],
+    "files":  [
+                  {
+                      "path":  "database/migrations/schema.sql",
+                      "kind":  "base",
+                      "superseded":  false,
+                      "sha256":  "F51224CE19B093295AD695F2F5A00B76BA31831578E151FB0DA273BBFF47FF32"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v2_additions.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "F227FF1CC200F0DE595261966209BE96E0EABE792DBD0EAC42E4727939D1AE12"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v3_patient_profile.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "FF5EF69DC8FDDBC6DF6DF476A42E87205D0915C99568A76CA1F0F24C64A995CD"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v4_articles.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "300AE0B7F394F169C919669A99043E664A47401AC94398FAAF668A533D80F0BC"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v5_doctor_portal.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "B3A2AC5B26DEAB3C5A14DDDEABAB8C346F1AD43A146FC6148509657439395A7E"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v6_admin_portal.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "88B5D31CA9005FFBFE59A7E9DDC1432275842303B5D4333BA7659F077B55FBE0"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v7_admin_portal_2.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "0D33360C632D08BD6F566AE0CA9D5A405CC1E64D5115E96719EC4AB6B8C67E64"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v7_default_doctor_schedules.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "AB9CB82A5F10267315F0E131B16D24DA00C93C8D10776FC7456EC7AD0463B97A"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v8_clinic_reviews.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "6C411BED654600E3B7A9D9FAA61BC8C40276189C48DC440E689605E1213BCF46"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v8_queue_jobs.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "FFBA132780BE78A85215936613B4416279AE0E14F0C00BCF194A6C4A95F40F57"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v9_article_images.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "45563C49186B3338DF4B4C1EBBA105BD2B744308F7D41EFB7DB0421B6EBDBF87"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v10_admin_article_publishing.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "17BDA231CBA2F42BA3A0661797F6CB2F992A6DE207DE4440F52751B5E2C400F5"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v11_medication_inventory.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "75A8A965E26417A6D6FDCBEC2CD9DA7D436E7B5085CC75040FF2C1C8F6918A08"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v12_email_verification_codes.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "DEB5E864FAC2D214D03809A460CE2099DEF77404A7537D5E1925AE4116050E6C"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v13_schedule_status.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "5121D54AB9512ABC6A0B8423F79DA7FCD22FA16C7E50CFA2076E61A75023B089"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v14_appointment_cancellation_requests.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "FEBFC737B2769B1E6338F75270E2C670444BE431C66962F8790AE537E94D907B"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v15_appointment_waitlist.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "82B83917472C9C2A5CB87C2F0C3F457E6E88C7685BD198DC0652B853A10CEA20"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v16_hybrid_queue.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "69B9A0DC9F1A2B60CED55DB1820D48A64F59ED2D0C3DA0BCF2694C8164F72EF9"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v8_chat_knowledge.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "64F4455FC95681823EEDD33B213239A9E4B96AC7940977E9EC69E984F15C5B93"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v17_appointment_idempotency_and_overlap.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "BBC26DC4983D71E8C766119068AF453003BB9499180B1B5A180E48A0EAD77EFF"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v18_auth_refresh_and_booking_outbox.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "56417C57FD737AD55BA7E54C97E06330E230F17C4C3E5A664DA2218C9A92354F"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v19_doctor_schedule_exceptions.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "5E3FDB3CBC7EC519D1A6DDC2F2E9E0CCE735AA050F5863CE0FAB772F768EFE2F"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v20_notification_queue_reliability.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "E1A7F9E03C1A747160A252CF247071297B26CD5E1A8F7465637397CF07C0547C"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v21_notification_delivery_reconciliation.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "F8F4924A39A524C9AE0191D0AF0BE4A73B71682AEF4A9FC6AAE079A501AFAEF1"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v22_patient_medical_history_provenance.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "1A0B8C9FE6D5C8B88AF546BF80F899F5A3C4BD9E53F28C310FE0792F1263E6D0"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v23_reception_operations.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "4F13C0C92B2E2AA3FAE4ED44EEF52659128F12D8862CD1569057ED493778A041"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v24_phase3_supplementary_policies.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "9800D85F76DEEB53B4D532D3CA53F6C47082D28F873E0549C7F3E04816BAADA1"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v25_patient_idempotency_snapshot.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "BE769602CC0F3746A9EA51FAA1A14006A27FFDA8FE6BF7B8F0805D957EC72977"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v26_doctor_row_lock_function.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "EF8EB654E265A23442AF6B6907EAAD6BB075B6B11CDA3C4A882C4EBD8A79607D"
+                  },
+                  {
+                      "path":  "database/migrations/schema_v27_late_arrival_defer_idempotency.sql",
+                      "kind":  "supplement",
+                      "superseded":  false,
+                      "sha256":  "634D8E81D0713BED9CA70E993E8323BF0A4AF5DC5EE08BADD91845B65B8D3439"
+                  },
+                  {
+                      "path": "database/migrations/schema_v28_chat_ai_idempotency_reservations.sql",
+                      "kind": "supplement",
+                      "superseded": false,
+                      "sha256": "5C5F7B7713ECDA4B94AA5600F17C010187D4985B844614A102CB198D2A041F7C"
+                  }
+              ]
+}

@@ -5,7 +5,7 @@ import { vi } from "date-fns/locale";
 import {
   LayoutGrid, CalendarDays, Clock, Users, Settings, LogOut, Newspaper, CalendarRange,
 } from "lucide-react";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
 import { api } from "../services/api";
 import NotificationBell from "../components/NotificationBell";
 

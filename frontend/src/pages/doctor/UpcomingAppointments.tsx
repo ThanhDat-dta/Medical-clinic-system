@@ -24,6 +24,7 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 type StatusFilter = "all" | "pending" | "confirmed" | "late";
+const EMPTY_APPOINTMENTS: Appointment[] = [];
 
 export default function DoctorUpcomingAppointments() {
   const [search, setSearch] = useState("");
@@ -35,7 +36,7 @@ export default function DoctorUpcomingAppointments() {
       (await api.get<{ appointments: Appointment[] }>("/doctor/appointments", { params: { upcoming: 1 } })).data.appointments,
   });
 
-  const allAppointments = appointments ?? [];
+  const allAppointments = appointments ?? EMPTY_APPOINTMENTS;
   const waitingCount = allAppointments.filter((appointment) => appointment.status === "pending").length;
   const confirmedCount = allAppointments.filter((appointment) => appointment.status === "confirmed").length;
   const lateCount = allAppointments.filter((appointment) => appointment.status === "late").length;

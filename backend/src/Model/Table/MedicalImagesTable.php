@@ -13,6 +13,7 @@ class MedicalImagesTable extends Table
         $this->setTable("medical_images");
         $this->belongsTo("Patients");
         $this->belongsTo("Appointments");
+        $this->belongsTo("Encounters");
         $this->hasMany("MedicalImageShares");
     }
 }

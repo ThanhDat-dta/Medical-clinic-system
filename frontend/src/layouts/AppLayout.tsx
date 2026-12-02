@@ -2,13 +2,14 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import {
   CalendarDays, LayoutDashboard, Users, Pill, Stethoscope,
-  Moon, Sun, LogOut, MessageCircle, Menu, X,
+  Moon, Sun, LogOut, Menu, X,
 } from "lucide-react";
-import { useAuth } from "../hooks/useAuth";
+import type { IconComponent } from "../types";
+import { useAuth } from "../hooks/authContext";
 import { toggleTheme } from "../utils/theme";
 import ChatWidget from "../components/ChatWidget";
 
-const NAV_BY_ROLE: Record<string, { to: string; label: string; icon: any }[]> = {
+const NAV_BY_ROLE: Record<string, { to: string; label: string; icon: IconComponent }[]> = {
   patient: [
     { to: "/", label: "Trang chủ / Lịch khám", icon: CalendarDays },
     { to: "/patient/book", label: "Đặt lịch khám", icon: Stethoscope },

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Loader2, Pencil, Plus, Power, Trash2, X } from "lucide-react";
 import { api } from "../../services/api";
+import { getApiErrorPayload } from "../../utils/apiError";
 
 interface KnowledgeEntry {
   id: number;
@@ -44,10 +45,10 @@ export default function AdminChatKnowledge() {
       await queryClient.invalidateQueries({ queryKey: ["admin", "chat-knowledge"] });
       closeForm();
     },
-    onError: (requestError: any) => {
-      const details = requestError?.response?.data?.errors;
+    onError: (requestError: unknown) => {
+      const details = getApiErrorPayload(requestError)?.errors;
       setError(
-        requestError?.response?.data?.error
+        getApiErrorPayload(requestError)?.error
           ?? (details ? "Kiểm tra tiêu đề, danh mục và nội dung; giới hạn nội dung là 20.000 ký tự." : "Không thể lưu dữ liệu chatbot.")
       );
     },

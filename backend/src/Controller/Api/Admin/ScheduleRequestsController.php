@@ -5,8 +5,15 @@ namespace App\Controller\Api\Admin;
 
 use App\Controller\AppController;
 use App\Service\AuditLogger;
+use App\Service\ClinicTransactionOutcomeException;
+use App\Service\TransactionalAuditWriter;
+use Cake\Database\Connection;
 use Cake\Event\EventInterface;
 use Cake\I18n\FrozenTime;
+use Cake\Log\Log;
+use Cake\ORM\Table;
+use RuntimeException;
+use Throwable;
 
 /**
  * "Xác nhận ca làm việc" - admin duyệt/từ chối các ca làm việc bác sĩ tự
@@ -54,68 +61,259 @@ class ScheduleRequestsController extends AppController
 
     public function approve($id)
     {
-        $table = $this->fetchTable('DoctorSchedules');
-        $schedule = $table->get($id);
-        $schedule->status = 'approved';
-        $schedule->reviewed_at = FrozenTime::now();
-        $schedule->reviewed_by = $this->currentUserId();
-        $table->saveOrFail($schedule);
-
-        (new AuditLogger())->log($this->currentUserId(), 'approve_schedule', 'DoctorSchedule', $schedule->id);
-
-        return $this->respond(['message' => 'Đã duyệt ca làm việc.']);
+        $this->reviewOne($id, 'approved', 'Đã duyệt ca làm việc.');
     }
 
     public function reject($id)
     {
-        $table = $this->fetchTable('DoctorSchedules');
-        $schedule = $table->get($id);
-        $schedule->status = 'rejected';
-        $schedule->reviewed_at = FrozenTime::now();
-        $schedule->reviewed_by = $this->currentUserId();
-        $table->saveOrFail($schedule);
-
-        return $this->respond(['message' => 'Đã từ chối ca làm việc.']);
+        $this->reviewOne($id, 'rejected', 'Đã từ chối ca làm việc.');
     }
 
     /** Duyệt toàn bộ các dòng trong 1 đợt đăng ký (cùng bác sĩ + cùng ngày nộp) */
     public function approveAll()
     {
-        $doctorId = (int)$this->request->getData('doctor_id');
-        $date = $this->request->getData('submitted_date');
-
-        $table = $this->fetchTable('DoctorSchedules');
-        $rows = $table->find()
-            ->where(['doctor_id' => $doctorId, 'status' => 'pending', 'DATE(created_at)' => $date])
-            ->all();
-
-        foreach ($rows as $row) {
-            $row->status = 'approved';
-            $row->reviewed_at = FrozenTime::now();
-            $row->reviewed_by = $this->currentUserId();
-            $table->save($row);
-        }
-
-        return $this->respond(['message' => 'Đã duyệt toàn bộ đợt đăng ký ca làm việc.']);
+        $this->reviewBatch('approved', 'Đã duyệt toàn bộ đợt đăng ký ca làm việc.');
     }
 
     public function rejectAll()
     {
-        $doctorId = (int)$this->request->getData('doctor_id');
-        $date = $this->request->getData('submitted_date');
+        $this->reviewBatch('rejected', 'Đã từ chối toàn bộ đợt đăng ký ca làm việc.');
+    }
 
+    private function reviewOne($id, string $status, string $message): void
+    {
         $table = $this->fetchTable('DoctorSchedules');
-        $rows = $table->find()
-            ->where(['doctor_id' => $doctorId, 'status' => 'pending', 'DATE(created_at)' => $date])
-            ->all();
+        $connection = $table->getConnection();
 
-        foreach ($rows as $row) {
-            $row->status = 'rejected';
-            $row->reviewed_at = FrozenTime::now();
-            $row->reviewed_by = $this->currentUserId();
-            $table->save($row);
+        try {
+            $result = $this->reviewTransaction($connection, function (TransactionalAuditWriter $audit) use ($table, $connection, $id, $status) {
+                $row = $connection->execute(
+                    'SELECT id FROM doctor_schedules WHERE id = :id FOR UPDATE',
+                    ['id' => $id]
+                )->fetch('assoc');
+                if (!$row) {
+                    return 'missing';
+                }
+
+                $schedule = $table->get($row['id']);
+                if ($schedule->status !== 'pending') {
+                    return 'conflict';
+                }
+                $this->saveReview($table, $connection, $audit, $schedule, $status);
+
+                return 'updated';
+            });
+        } catch (ClinicTransactionOutcomeException $exception) {
+            $this->logReviewFailure($exception);
+            $this->respondTransactionOutcome($exception);
+            return;
         }
 
-        return $this->respond(['message' => 'Đã từ chối toàn bộ đợt đăng ký ca làm việc.']);
+        if ($result === 'missing') {
+            $this->respondError('Không tìm thấy ca làm việc.', 404);
+        } elseif ($result === 'conflict') {
+            $this->respondError('Ca làm việc đã được xử lý.', 409);
+        } else {
+            $this->respond(['message' => $message]);
+        }
+    }
+
+    private function reviewBatch(string $status, string $message): void
+    {
+        $doctorIdInput = $this->request->getData('doctor_id');
+        $date = $this->request->getData('submitted_date');
+
+        $doctorId = filter_var(
+            $doctorIdInput,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+
+        $dateObject = is_string($date)
+            ? \DateTimeImmutable::createFromFormat('!Y-m-d', $date)
+            : false;
+
+        $dateErrors = \DateTimeImmutable::getLastErrors();
+
+        if (
+            $doctorId === false
+            || $dateObject === false
+            || $dateObject->format('Y-m-d') !== $date
+            || ($dateErrors !== false && (
+                $dateErrors['warning_count'] > 0
+                || $dateErrors['error_count'] > 0
+            ))
+        ) {
+            $this->respondError(
+                'Dữ liệu bác sĩ hoặc ngày gửi yêu cầu không hợp lệ.',
+                400
+            );
+            return;
+        }
+
+        $doctorId = (int)$doctorId;
+        $table = $this->fetchTable('DoctorSchedules');
+        $connection = $table->getConnection();
+
+        try {
+            $this->reviewTransaction($connection, function (TransactionalAuditWriter $audit) use ($table, $connection, $doctorId, $date, $status) {
+                $rows = $connection->execute(
+                    "SELECT id FROM doctor_schedules WHERE doctor_id = :doctor_id AND status = 'pending' AND DATE(created_at) = :submitted_date ORDER BY id ASC FOR UPDATE",
+                    ['doctor_id' => $doctorId, 'submitted_date' => $date]
+                )->fetchAll('assoc');
+
+                foreach ($rows as $row) {
+                    $schedule = $table->get($row['id']);
+                    if ($schedule->status === 'pending') {
+                        $this->saveReview($table, $connection, $audit, $schedule, $status);
+                    }
+                }
+
+                return true;
+            });
+        } catch (ClinicTransactionOutcomeException $exception) {
+            $this->logReviewFailure($exception);
+            $this->respondTransactionOutcome($exception);
+            return;
+        }
+
+        $this->respond(['message' => $message]);
+    }
+
+    private function saveReview(
+        Table $table,
+        Connection $connection,
+        TransactionalAuditWriter $audit,
+        \Cake\Datasource\EntityInterface $schedule,
+        string $status
+    ): void {
+        $audit->assertActive($connection);
+        $schedule->set('status', $status);
+        $schedule->set('reviewed_at', FrozenTime::now());
+        $schedule->set('reviewed_by', $this->currentUserId());
+        $table->saveOrFail($schedule, ['atomic' => false]);
+        $audit->log(
+            $connection,
+            $this->currentUserId(),
+            $status === 'approved' ? 'approve_schedule' : 'reject_schedule',
+            'DoctorSchedule',
+            (int)$schedule->get('id'),
+            ['doctor_id' => $schedule->get('doctor_id')],
+            $this->request->clientIp()
+        );
+    }
+
+    private function reviewTransaction(Connection $connection, callable $callback): mixed
+    {
+        $logger = new AuditLogger();
+        $logger->setTableLocator($this->getTableLocator());
+        $audit = $logger->forTransaction($connection);
+        $driver = $connection->getWriteDriver();
+        if ($connection->inTransaction() || $driver->inTransaction()) {
+            throw new ClinicTransactionOutcomeException(
+                ClinicTransactionOutcomeException::BEGIN_FAILED,
+                'TRANSACTION_ALREADY_ACTIVE'
+            );
+        }
+
+        try {
+            $connection->begin();
+            if (!$connection->inTransaction() || !$driver->inTransaction()) {
+                throw new RuntimeException('BEGIN_NOT_CONFIRMED');
+            }
+        } catch (Throwable $failure) {
+            try {
+                $active = $connection->inTransaction() || $driver->inTransaction();
+            } catch (Throwable) {
+                $active = true;
+            }
+
+            if (!$active) {
+                throw new ClinicTransactionOutcomeException(
+                    ClinicTransactionOutcomeException::BEGIN_FAILED,
+                    ClinicTransactionOutcomeException::BEGIN_FAILED,
+                    $failure
+                );
+            }
+
+            $rolledBack = $this->rollbackReview($connection);
+
+            throw new ClinicTransactionOutcomeException(
+                $rolledBack
+                    ? ClinicTransactionOutcomeException::ROLLED_BACK
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                ClinicTransactionOutcomeException::BEGIN_FAILED,
+                $failure
+            );
+        }
+
+        try {
+            $audit->assertActive($connection);
+            $result = $callback($audit);
+            $audit->assertActive($connection);
+        } catch (Throwable $failure) {
+            $rolledBack = $this->rollbackReview($connection);
+
+            throw new ClinicTransactionOutcomeException(
+                $rolledBack
+                    ? ClinicTransactionOutcomeException::ROLLED_BACK
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                $failure->getMessage() !== ''
+                    ? $failure->getMessage()
+                    : ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN,
+                $failure
+            );
+        }
+
+        try {
+            if (!$connection->commit() || $driver->inTransaction() || $connection->inTransaction()) {
+                throw new RuntimeException('COMMIT_NOT_CONFIRMED');
+            }
+        } catch (Throwable $failure) {
+            throw new ClinicTransactionOutcomeException(
+                ClinicTransactionOutcomeException::COMMIT_UNKNOWN,
+                ClinicTransactionOutcomeException::COMMIT_UNKNOWN,
+                $failure
+            );
+        }
+
+        return $result;
+    }
+
+    private function rollbackReview(Connection $connection): bool
+    {
+        try {
+            $driver = $connection->getWriteDriver();
+
+            $connectionActive = $connection->inTransaction();
+            $driverActive = $driver->inTransaction();
+
+            if (!$connectionActive && !$driverActive) {
+                return false;
+            }
+
+            $rolledBack = $connection->rollback();
+
+            return $rolledBack
+                && !$connection->inTransaction()
+                && !$driver->inTransaction();
+        } catch (Throwable $exception) {
+            Log::error(sprintf(
+                'Schedule review rollback failed: cause=%s',
+                $exception::class
+            ));
+
+            return false;
+        }
+    }
+
+    private function logReviewFailure(ClinicTransactionOutcomeException $exception): void
+    {
+        $cause = $exception->getPrevious();
+        Log::error(sprintf(
+            'Schedule review transaction failed: outcome=%s cause=%s',
+            $exception->outcome,
+            $cause ? $cause::class : $exception::class
+        ));
     }
 }

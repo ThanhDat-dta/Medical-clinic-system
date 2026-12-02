@@ -2,7 +2,8 @@ import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, X, Loader2, Clock } from "lucide-react";
 import { api } from "../../services/api";
-import type { DoctorScheduleRule } from "../../types";
+import type { DoctorScheduleException, DoctorScheduleRule } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 const WEEKDAYS = [
   { value: 1, label: "Thứ 2" },
@@ -15,6 +16,11 @@ const WEEKDAYS = [
 ];
 
 const SHIFT_LABEL: Record<string, string> = { morning: "Ca sáng", afternoon: "Ca chiều", evening: "Ca tối" };
+const SHIFT_TIMES: Record<string, { start: string; end: string }> = {
+  morning: { start: "07:00", end: "12:00" },
+  afternoon: { start: "13:00", end: "17:30" },
+  evening: { start: "18:00", end: "21:00" },
+};
 const SHIFT_COLOR: Record<string, string> = {
   morning: "bg-blue-50 border-blue-200 text-blue-700",
   afternoon: "bg-violet-50 border-violet-200 text-violet-700",
@@ -37,6 +43,13 @@ export default function DoctorSchedule() {
     room: "Phòng khám 1",
     note: "",
   });
+  const [exceptionFormOpen, setExceptionFormOpen] = useState(false);
+  const [exceptionForm, setExceptionForm] = useState({
+    starts_at: "",
+    ends_at: "",
+    exception_type: "leave" as DoctorScheduleException["exception_type"],
+    reason: "",
+  });
 
   const { data: schedules, isLoading } = useQuery({
     queryKey: ["doctor", "schedule"],
@@ -56,11 +69,28 @@ export default function DoctorSchedule() {
     mutationFn: async (id: number) => api.delete(`/doctor/schedule/${id}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["doctor", "schedule"] }),
   });
+  const exceptionsQuery = useQuery({
+    queryKey: ["doctor", "schedule-exceptions"],
+    queryFn: async () => (await api.get<{ exceptions: DoctorScheduleException[] }>("/doctor/schedule-exceptions")).data.exceptions,
+  });
+  const addExceptionMutation = useMutation({
+    mutationFn: () => api.post("/doctor/schedule-exceptions", exceptionForm),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["doctor", "schedule-exceptions"] });
+      setExceptionFormOpen(false);
+      setExceptionForm({ starts_at: "", ends_at: "", exception_type: "leave", reason: "" });
+    },
+  });
+  const deleteExceptionMutation = useMutation({
+    mutationFn: (id: number) => api.delete(`/doctor/schedule-exceptions/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["doctor", "schedule-exceptions"] }),
+  });
+  const scheduleMutationError = addMutation.error ?? deleteMutation.error;
 
-  const approvedSchedules = (schedules ?? []).filter((s: any) => s.status !== "rejected");
+  const approvedSchedules = (schedules ?? []).filter((s) => s.status === "approved");
 
   const stats = useMemo(() => {
-    const approved = (schedules ?? []).filter((s: any) => s.status === "approved");
+    const approved = (schedules ?? []).filter((s) => s.status === "approved");
     const totalShifts = approved.length;
     const totalHours = approved.reduce((sum, s) => {
       const [sh, sm] = s.start_time.split(":").map(Number);
@@ -89,6 +119,8 @@ export default function DoctorSchedule() {
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-100 overflow-x-auto">
+        {isLoading && <p role="status" className="p-4 text-sm text-gray-500">Đang tải lịch làm việc...</p>}
+        {!isLoading && !schedules && <p role="alert" className="p-4 text-sm text-danger">Không thể tải lịch làm việc.</p>}
         <table className="w-full text-sm min-w-[700px]">
           <thead>
             <tr className="border-b border-gray-100">
@@ -104,11 +136,11 @@ export default function DoctorSchedule() {
             <tr>
               <td className="text-xs text-gray-400 text-center py-4">Ca làm việc</td>
               {WEEKDAYS.map((d) => {
-                const dayRules = approvedSchedules.filter((s: any) => s.day_of_week === d.value);
+                const dayRules = approvedSchedules.filter((s) => s.day_of_week === d.value);
                 return (
                   <td key={d.value} className="p-2 align-top">
                     <div className="space-y-1.5">
-                      {dayRules.map((s: any) => (
+                      {dayRules.map((s) => (
                         <div key={s.id} className={`rounded-lg border px-2 py-1.5 text-xs relative group ${SHIFT_COLOR[s.shift] ?? "bg-gray-50 border-gray-200"}`}>
                           <p className="font-medium">{SHIFT_LABEL[s.shift] ?? s.shift}</p>
                           <p>{s.start_time.slice(0, 5)}-{s.end_time.slice(0, 5)}</p>
@@ -137,13 +169,54 @@ export default function DoctorSchedule() {
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-100 p-5">
+        {scheduleMutationError && <p role="alert" className="mb-3 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{getApiErrorMessage(scheduleMutationError, "Không thể cập nhật lịch làm việc.")}</p>}
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-semibold text-gray-900">Quy tắc ca làm việc định kỳ</h2>
         </div>
 
+        <section className="rounded-2xl border border-gray-100 bg-white p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold text-gray-900">Yêu cầu nghỉ hoặc khóa khung giờ</h2>
+              <p className="mt-1 text-sm text-gray-500">Yêu cầu chỉ có hiệu lực sau khi admin duyệt. Nếu trùng lịch hẹn, admin cần xử lý lịch hẹn trước.</p>
+            </div>
+            <button type="button" onClick={() => setExceptionFormOpen((open) => !open)} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white">
+              {exceptionFormOpen ? "Đóng" : "Tạo yêu cầu"}
+            </button>
+          </div>
+          {addExceptionMutation.error && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{getApiErrorMessage(addExceptionMutation.error, "Không thể gửi yêu cầu nghỉ.")}</p>}
+          {deleteExceptionMutation.error && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{getApiErrorMessage(deleteExceptionMutation.error, "Không thể xóa yêu cầu nghỉ.")}</p>}
+          {exceptionFormOpen && (
+            <div className="grid gap-3 rounded-xl border border-gray-100 bg-gray-50 p-4 sm:grid-cols-2">
+              <select value={exceptionForm.exception_type} onChange={(event) => setExceptionForm((current) => ({ ...current, exception_type: event.target.value as DoctorScheduleException["exception_type"] }))} className="rounded-lg border border-gray-200 px-3 py-2 text-sm">
+                <option value="leave">Nghỉ phép</option>
+                <option value="blocked">Khóa giờ</option>
+              </select>
+              <input type="datetime-local" value={exceptionForm.starts_at} onChange={(event) => setExceptionForm((current) => ({ ...current, starts_at: event.target.value }))} aria-label="Bắt đầu ngoại lệ" className="rounded-lg border border-gray-200 px-3 py-2 text-sm" />
+              <input type="datetime-local" value={exceptionForm.ends_at} onChange={(event) => setExceptionForm((current) => ({ ...current, ends_at: event.target.value }))} aria-label="Kết thúc ngoại lệ" className="rounded-lg border border-gray-200 px-3 py-2 text-sm" />
+              <input value={exceptionForm.reason} onChange={(event) => setExceptionForm((current) => ({ ...current, reason: event.target.value }))} maxLength={500} placeholder="Lý do" className="rounded-lg border border-gray-200 px-3 py-2 text-sm" />
+              <button type="button" disabled={addExceptionMutation.isPending || !exceptionForm.starts_at || !exceptionForm.ends_at || !exceptionForm.reason.trim()} onClick={() => addExceptionMutation.mutate()} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+                {addExceptionMutation.isPending ? "Đang gửi..." : "Gửi admin duyệt"}
+              </button>
+            </div>
+          )}
+          {exceptionsQuery.isLoading && <p role="status" className="text-sm text-gray-500">Đang tải yêu cầu ngoại lệ...</p>}
+          {exceptionsQuery.isError && <p role="alert" className="text-sm text-danger">Không thể tải yêu cầu ngoại lệ.</p>}
+          {!exceptionsQuery.isLoading && !exceptionsQuery.isError && exceptionsQuery.data?.length === 0 && <p className="text-sm text-gray-500">Chưa có yêu cầu nghỉ hoặc khóa giờ.</p>}
+          {exceptionsQuery.data?.map((exception) => (
+            <div key={exception.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-100 p-3 text-sm">
+              <div>
+                <p className="font-medium text-gray-800">{exception.exception_type === "leave" ? "Nghỉ phép" : "Khóa giờ"} · {exception.status === "pending" ? "Chờ duyệt" : exception.status === "approved" ? "Đã duyệt" : "Từ chối"}</p>
+                <p className="text-gray-500">{exception.starts_at.replace(" ", "T").slice(0, 16)} – {exception.ends_at.replace(" ", "T").slice(0, 16)} · {exception.reason}</p>
+              </div>
+              {exception.status === "pending" && <button type="button" disabled={deleteExceptionMutation.isPending} onClick={() => deleteExceptionMutation.mutate(exception.id)} className="text-sm font-medium text-danger">Hủy yêu cầu</button>}
+            </div>
+          ))}
+        </section>
+
         <div className="space-y-2">
-          {schedules?.map((s: any) => {
-            const status = STATUS_LABEL[s.status] ?? STATUS_LABEL.approved;
+          {schedules?.map((s) => {
+            const status = STATUS_LABEL[s.status ?? "approved"];
             return (
               <div key={s.id} className="border border-gray-100 rounded-xl p-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -180,7 +253,7 @@ export default function DoctorSchedule() {
         ) : (
           <div className="mt-4 border border-gray-100 rounded-xl p-4 space-y-3">
             <p className="text-xs text-gray-400 bg-gray-50 rounded-lg px-2.5 py-1.5">
-              Ca làm việc mới sẽ ở trạng thái "Chờ duyệt" cho tới khi admin xác nhận.
+              Ca làm việc mới sẽ ở trạng thái "Chờ duyệt" cho tới khi admin xác nhận. Chỉ ca đã duyệt mới có thể đặt lịch.
             </p>
             <div>
               <p className="text-xs font-medium text-gray-500 mb-1.5">Áp dụng cho các ngày</p>
@@ -199,7 +272,7 @@ export default function DoctorSchedule() {
               </div>
             </div>
             <div className="grid sm:grid-cols-4 gap-3">
-              <select value={form.shift} onChange={(e) => setForm((f) => ({ ...f, shift: e.target.value }))} className="rounded-lg border border-gray-200 px-2.5 py-2 text-sm">
+              <select value={form.shift} onChange={(e) => setForm((f) => ({ ...f, shift: e.target.value, ...SHIFT_TIMES[e.target.value] }))} className="rounded-lg border border-gray-200 px-2.5 py-2 text-sm">
                 <option value="morning">Ca sáng</option>
                 <option value="afternoon">Ca chiều</option>
                 <option value="evening">Ca tối</option>
@@ -235,7 +308,7 @@ export default function DoctorSchedule() {
   );
 }
 
-function MiniStat({ label, value }: { label: string; value: any }) {
+function MiniStat({ label, value }: { label: string; value: string | number }) {
   return (
     <div className="bg-white rounded-2xl border border-gray-100 p-5 text-center">
       <p className="text-2xl font-semibold text-gray-900">{value}</p>

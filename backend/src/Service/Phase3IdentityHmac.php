@@ -8,11 +8,8 @@ use InvalidArgumentException;
 final class Phase3IdentityHmac
 {
     private const REQUEST_PREFIX = 'PHASE3-IDENTITY-REQUEST-V1';
-
     private const RESPONSE_PREFIX = 'PHASE3-IDENTITY-RESPONSE-V1';
-
     private const REQUEST_METHOD = 'POST';
-
     private const REQUEST_PATH = '/internal/phase3-identity';
 
     private const REQUEST_FIELDS = [
@@ -30,6 +27,7 @@ final class Phase3IdentityHmac
         'instance_id',
         'challenge',
         'status',
+        'system_identifier',
         'database_name',
         'database_oid',
         'server_address',
@@ -68,9 +66,7 @@ final class Phase3IdentityHmac
             false
         );
 
-        if (!in_array($fields['status'], ['READY', 'NOT_READY'], true)) {
-            throw new InvalidArgumentException('INVALID_RESPONSE_STATUS');
-        }
+        self::validateResponseFields($fields);
 
         return $canonical;
     }
@@ -114,7 +110,8 @@ final class Phase3IdentityHmac
         int $now,
         int $toleranceSeconds = 60
     ): bool {
-        if (!preg_match('/\A[0-9]{1,12}\z/', $timestamp)
+        if (
+            !preg_match('/\A[0-9]{1,12}\z/', $timestamp)
             || $toleranceSeconds < 0
         ) {
             return false;
@@ -134,25 +131,47 @@ final class Phase3IdentityHmac
     ): string {
         $values = [];
 
+        if (count($fields) !== count($requiredFields)) {
+            throw new InvalidArgumentException('UNEXPECTED_OR_MISSING_FIELDS');
+        }
+
+        foreach (array_keys($fields) as $field) {
+            if (!is_string($field) || !in_array($field, $requiredFields, true)) {
+                throw new InvalidArgumentException('UNEXPECTED_FIELD');
+            }
+        }
+
         foreach ($requiredFields as $field) {
             if (!array_key_exists($field, $fields)) {
-                throw new InvalidArgumentException('MISSING_FIELD_' . strtoupper($field));
+                throw new InvalidArgumentException(
+                    'MISSING_FIELD_' . strtoupper($field)
+                );
             }
 
             $value = $fields[$field];
 
-            if ($value === null && !$validateRequest) {
-                $value = '';
+            if ($value === null) {
+                throw new InvalidArgumentException(
+                    'INVALID_FIELD_' . strtoupper($field)
+                );
             }
 
             if (!is_string($value) && !is_int($value)) {
-                throw new InvalidArgumentException('INVALID_FIELD_' . strtoupper($field));
+                throw new InvalidArgumentException(
+                    'INVALID_FIELD_' . strtoupper($field)
+                );
             }
 
             $value = (string)$value;
 
-            if (str_contains($value, "\n") || str_contains($value, "\r")) {
-                throw new InvalidArgumentException('INVALID_FIELD_' . strtoupper($field));
+            if (
+                str_contains($value, "\n")
+                || str_contains($value, "\r")
+                || str_contains($value, "\0")
+            ) {
+                throw new InvalidArgumentException(
+                    'INVALID_FIELD_' . strtoupper($field)
+                );
             }
 
             $values[] = $value;
@@ -162,13 +181,121 @@ final class Phase3IdentityHmac
             throw new InvalidArgumentException('INVALID_TIMESTAMP');
         }
 
-        if ($validateRequest || $prefix === self::RESPONSE_PREFIX) {
+        if (
+            $validateRequest
+            || $prefix === self::RESPONSE_PREFIX
+        ) {
             if (!preg_match('/\A[a-f0-9]{64}\z/', $values[4])) {
                 throw new InvalidArgumentException('INVALID_CHALLENGE');
             }
         }
 
         return implode("\n", [$prefix, ...$values]);
+    }
+
+    private static function validateResponseFields(array $fields): void
+    {
+        $status = is_string($fields['status'])
+            ? $fields['status']
+            : '';
+
+        if (!in_array($status, ['READY', 'NOT_READY'], true)) {
+            throw new InvalidArgumentException('INVALID_RESPONSE_STATUS');
+        }
+
+        foreach (['key_id', 'environment_id', 'instance_id'] as $field) {
+            $value = (string)$fields[$field];
+
+            if (
+                $value === ''
+                || trim($value) !== $value
+            ) {
+                throw new InvalidArgumentException(
+                    'INVALID_FIELD_' . strtoupper($field)
+                );
+            }
+        }
+
+        $rules = [
+            'system_identifier' => static fn(string $v): bool =>
+                self::isUnsignedDecimal($v, '18446744073709551615'),
+
+            'database_name' => static fn(string $v): bool =>
+                preg_match(
+                    '/\A(?:mcs_phase3_test_[a-z0-9_]{3,47}|mcs_txn_test_v28_20261126)\z/',
+                    $v
+                ) === 1,
+
+            'database_oid' => static fn(string $v): bool =>
+                self::isUnsignedDecimal($v, '4294967295'),
+
+            'server_address' => static fn(string $v): bool =>
+                self::isCanonicalIpAddress($v),
+
+            'server_port' => static fn(string $v): bool =>
+                self::isUnsignedDecimal($v, '65535'),
+
+            'schema_name' => static fn(string $v): bool =>
+                $v === 'public',
+
+            'schema_oid' => static fn(string $v): bool =>
+                self::isUnsignedDecimal($v, '4294967295'),
+
+            'schema_revision' => static fn(string $v): bool =>
+                preg_match('/\Av[1-9][0-9]*\z/', $v) === 1,
+
+            'schema_manifest_sha256' => static fn(string $v): bool =>
+                preg_match('/\A[a-f0-9]{64}\z/', $v) === 1,
+        ];
+
+        foreach ($rules as $field => $validator) {
+            $value = (string)$fields[$field];
+
+            if ($value === '' && $status === 'NOT_READY') {
+                continue;
+            }
+
+            if ($value === '' || !$validator($value)) {
+                throw new InvalidArgumentException(
+                    'INVALID_RESPONSE_FIELD_' . strtoupper($field)
+                );
+            }
+        }
+    }
+
+    private static function isUnsignedDecimal(
+        string $value,
+        string $maximum
+    ): bool {
+        if (!preg_match('/\A[1-9][0-9]*\z/', $value)) {
+            return false;
+        }
+
+        $normalized = $value;
+
+        if (strlen($normalized) > strlen($maximum)) {
+            return false;
+        }
+
+        if (
+            strlen($normalized) === strlen($maximum)
+            && strcmp($normalized, $maximum) > 0
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static function isCanonicalIpAddress(string $value): bool
+    {
+        $packed = @inet_pton($value);
+
+        if ($packed === false) {
+            return false;
+        }
+
+        return inet_ntop($packed) === $value;
     }
 
     private static function sign(string $canonical, string $secretHex): string

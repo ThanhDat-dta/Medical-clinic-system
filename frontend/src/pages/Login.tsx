@@ -1,7 +1,8 @@
 import { useState, FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Loader2 } from "lucide-react";
-import { useAuth } from "../hooks/useAuth";
+import { useAuth } from "../hooks/authContext";
+import { getApiErrorMessage, getApiErrorPayload } from "../utils/apiError";
 
 export default function LoginPage() {
   const { login, isLoading } = useAuth();
@@ -16,11 +17,19 @@ export default function LoginPage() {
     setError(null);
     setRequiresVerification(false);
     try {
-      await login(identifier, password);
-      navigate("/");
-    } catch (err: any) {
-      setError(err?.response?.data?.error ?? "Đăng nhập thất bại. Vui lòng thử lại.");
-      setRequiresVerification(Boolean(err?.response?.data?.requires_verification && identifier.includes("@")));
+      const user = await login(identifier, password);
+      const destination = user.role === "doctor"
+        ? "/doctor"
+        : user.role === "admin"
+          ? "/admin"
+          : user.role === "receptionist"
+            ? "/reception"
+            : "/profile";
+      navigate(destination, { replace: true });
+    } catch (err: unknown) {
+      const errorPayload = getApiErrorPayload(err);
+      setError(getApiErrorMessage(err, "Đăng nhập thất bại. Vui lòng thử lại."));
+      setRequiresVerification(Boolean(errorPayload?.requires_verification && identifier.includes("@")));
     }
   }
 

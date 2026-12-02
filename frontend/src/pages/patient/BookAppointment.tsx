@@ -1,8 +1,8 @@
 import { useState, useMemo, useEffect } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ChevronLeft, ChevronRight, Search, Phone, HeartPulse, User as UserIcon,
+  ChevronLeft, ChevronRight, Search, HeartPulse, User as UserIcon,
   CalendarDays, FileText, CheckCircle2, Check, Loader2, ShieldCheck,
   Brain, Bone, Smile, Baby, Star, Clock,
 } from "lucide-react";
@@ -14,7 +14,8 @@ import { vi } from "date-fns/locale";
 import { api } from "../../services/api";
 import PublicNavbar from "../../components/PublicNavbar";
 import WaitlistPanel from "../../components/WaitlistPanel";
-import type { Specialty, Doctor, PatientProfile, PatientStats } from "../../types";
+import type { Specialty, Doctor, PatientProfile, PatientStats, IconComponent } from "../../types";
+import { getApiErrorMessage } from "../../utils/apiError";
 
 /**
  * Trang đặt lịch khám - wizard 5 bước, dữ liệu thật từ database.
@@ -26,7 +27,7 @@ import type { Specialty, Doctor, PatientProfile, PatientStats } from "../../type
  * bước Thông tin; các cập nhật được lưu lại cùng hồ sơ khi đặt lịch thành công.
  */
 
-const SPECIALTY_ICON: Record<string, { icon: any; bg: string; fg: string }> = {
+const SPECIALTY_ICON: Record<string, { icon: IconComponent; bg: string; fg: string }> = {
   "noi-tong-quat": { icon: HeartPulse, bg: "bg-blue-50", fg: "text-blue-500" },
   "nhi-khoa": { icon: Baby, bg: "bg-emerald-50", fg: "text-emerald-500" },
   "san-phu-khoa": { icon: HeartPulse, bg: "bg-pink-50", fg: "text-pink-500" },
@@ -64,6 +65,7 @@ interface PatientInfoForm {
 
 export default function BookAppointment() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const [step, setStep] = useState(1);
 
@@ -75,10 +77,7 @@ export default function BookAppointment() {
   const [visibleMonth, setVisibleMonth] = useState(startOfToday());
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
-  const [form, setForm] = useState<PatientInfoForm>({
-    full_name: "", date_of_birth: "", gender: "", phone: "",
-    address: "", blood_type: "", allergies: "", symptom: "", note: "",
-  });
+  const [formOverrides, setFormOverrides] = useState<Partial<PatientInfoForm>>({});
   const [bookedAppointmentId, setBookedAppointmentId] = useState<number | null>(null);
   const [slotHold, setSlotHold] = useState<{ id: number; expires_at: string } | null>(null);
   const [bookingNeedsApproval, setBookingNeedsApproval] = useState(false);
@@ -91,21 +90,18 @@ export default function BookAppointment() {
       (await api.get<{ patient: PatientProfile; stats: PatientStats }>("/patients/me")).data,
   });
   const patientProfile = patientProfileData?.patient;
-
-  useEffect(() => {
-    if (!patientProfile) return;
-
-    setForm((current) => ({
-      ...current,
-      full_name: current.full_name || patientProfile.full_name || "",
-      date_of_birth: current.date_of_birth || patientProfile.date_of_birth?.slice(0, 10) || "",
-      gender: current.gender || patientProfile.gender || "",
-      phone: current.phone || patientProfile.user?.phone || "",
-      address: current.address || patientProfile.address || "",
-      blood_type: current.blood_type || patientProfile.blood_type || "",
-      allergies: current.allergies || patientProfile.patient_allergies?.map((allergy) => allergy.allergen).join(", ") || "",
-    }));
-  }, [patientProfile]);
+  const form: PatientInfoForm = {
+    full_name: patientProfile?.full_name ?? "",
+    date_of_birth: patientProfile?.date_of_birth?.slice(0, 10) ?? "",
+    gender: patientProfile?.gender ?? "",
+    phone: patientProfile?.user?.phone ?? "",
+    address: patientProfile?.address ?? "",
+    blood_type: patientProfile?.blood_type ?? "",
+    allergies: patientProfile?.patient_allergies?.map((allergy) => allergy.allergen).join(", ") ?? "",
+    symptom: "",
+    note: "",
+    ...formOverrides,
+  };
 
   // Nếu truy cập /patient/book?doctor=<id> thì tự động chọn chuyên khoa + bác sĩ tương ứng
   useEffect(() => {
@@ -115,8 +111,10 @@ export default function BookAppointment() {
     if (!id) return;
     if (doctorId === id) return; // đã set rồi
 
-    api.get(`/doctors/${id}`).then((res) => {
-      const doc: Doctor = (res.data as any).doctor;
+    let active = true;
+    api.get<{ doctor: Doctor }>(`/doctors/${id}`).then(({ data }) => {
+      if (!active) return;
+      const doc = data.doctor;
       if (!doc) return;
       if (doc.specialty?.id) {
         setSpecialtyId(doc.specialty.id);
@@ -124,9 +122,12 @@ export default function BookAppointment() {
       setDoctorId(doc.id);
       setStep(2); // đưa người dùng đến bước chọn bác sĩ (đã chọn sẵn)
     }).catch(() => {
-      // ignore
+      if (active) setError("Không thể tải thông tin bác sĩ đã chọn. Vui lòng chọn bác sĩ từ danh sách.");
     });
-  }, [searchParams]);
+    return () => {
+      active = false;
+    };
+  }, [doctorId, searchParams]);
 
   const { data: specialties } = useQuery({
     queryKey: ["specialties"],
@@ -175,7 +176,7 @@ export default function BookAppointment() {
       const symptomAndNote = [form.symptom, form.note].filter(Boolean).join(" — ");
       const { data } = await api.post<{
         appointment: { id: number; status: string };
-        notification_warning?: string | null;
+        notification_status: "queued";
       }>("/appointments", {
         doctor_id: doctorId,
         specialty_id: specialtyId,
@@ -195,17 +196,22 @@ export default function BookAppointment() {
       });
       return {
         appointment: data.appointment,
-        notificationWarning: data.notification_warning,
+        notificationStatus: data.notification_status,
       };
     },
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setSlotHold(null);
       setBookedAppointmentId(result.appointment.id);
       setBookingNeedsApproval(result.appointment.status === "pending");
-      setBookingWarning(result.notificationWarning ?? null);
+      setBookingWarning(result.notificationStatus === "queued"
+        ? "Lịch đã được lưu thành công. Thông báo đã được xếp để gửi."
+        : null);
+      await queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      await queryClient.invalidateQueries({ queryKey: ["patients", "me"] });
+      await queryClient.invalidateQueries({ queryKey: ["slots"] });
     },
-    onError: (err: any) => {
-      setError(err?.response?.data?.error ?? "Đặt lịch thất bại, vui lòng thử lại.");
+    onError: (err: unknown) => {
+      setError(getApiErrorMessage(err, "Đặt lịch thất bại, vui lòng thử lại."));
     },
   });
 
@@ -223,8 +229,8 @@ export default function BookAppointment() {
       setError(null);
       setStep(4);
     },
-    onError: (err: any) => {
-      setError(err?.response?.data?.error ?? "Không thể giữ khung giờ, vui lòng chọn giờ khác.");
+    onError: (err: unknown) => {
+      setError(getApiErrorMessage(err, "Không thể giữ khung giờ, vui lòng chọn giờ khác."));
     },
   });
 
@@ -576,7 +582,7 @@ export default function BookAppointment() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Họ và tên *</label>
                   <input
                     value={form.full_name}
-                    onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, full_name: e.target.value }))}
                     placeholder="Nguyễn Văn An"
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
@@ -585,7 +591,7 @@ export default function BookAppointment() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Số điện thoại *</label>
                   <input
                     value={form.phone}
-                    onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, phone: e.target.value }))}
                     placeholder="09xxxxxxxx"
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
@@ -595,7 +601,7 @@ export default function BookAppointment() {
                   <input
                     type="date"
                     value={form.date_of_birth}
-                    onChange={(e) => setForm((f) => ({ ...f, date_of_birth: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, date_of_birth: e.target.value }))}
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
                 </div>
@@ -603,7 +609,7 @@ export default function BookAppointment() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Giới tính *</label>
                   <select
                     value={form.gender}
-                    onChange={(e) => setForm((f) => ({ ...f, gender: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, gender: e.target.value }))}
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   >
                     <option value="">Chọn giới tính</option>
@@ -616,7 +622,7 @@ export default function BookAppointment() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Địa chỉ</label>
                   <input
                     value={form.address}
-                    onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, address: e.target.value }))}
                     placeholder="Số nhà, đường, quận/huyện, thành phố"
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
@@ -625,7 +631,7 @@ export default function BookAppointment() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Nhóm máu</label>
                   <select
                     value={form.blood_type}
-                    onChange={(e) => setForm((f) => ({ ...f, blood_type: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, blood_type: e.target.value }))}
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   >
                     <option value="">-- Chưa biết --</option>
@@ -643,7 +649,7 @@ export default function BookAppointment() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Tiền sử dị ứng</label>
                   <input
                     value={form.allergies}
-                    onChange={(e) => setForm((f) => ({ ...f, allergies: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, allergies: e.target.value }))}
                     placeholder="VD: Penicillin, không có"
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
@@ -653,7 +659,7 @@ export default function BookAppointment() {
                   <textarea
                     rows={3}
                     value={form.symptom}
-                    onChange={(e) => setForm((f) => ({ ...f, symptom: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, symptom: e.target.value }))}
                     placeholder="Mô tả chi tiết triệu chứng, thời gian xuất hiện, mức độ..."
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
@@ -663,7 +669,7 @@ export default function BookAppointment() {
                   <textarea
                     rows={2}
                     value={form.note}
-                    onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
+                    onChange={(e) => setFormOverrides((f) => ({ ...f, note: e.target.value }))}
                     placeholder="VD: Đi cùng người thân, cần xe lăn..."
                     className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                   />
@@ -730,7 +736,6 @@ export default function BookAppointment() {
                 Mã lịch hẹn #{bookedAppointmentId} {bookingNeedsApproval
                   ? "đang chờ phòng khám xác nhận."
                   : "đã được xác nhận."}
-                {" "}Phòng khám sẽ gửi email cập nhật nếu tính năng email được bật.
               </p>
               {bookingWarning && <p role="status" className="mx-auto mb-5 max-w-xl text-sm text-amber-700">{bookingWarning}</p>}
               <button

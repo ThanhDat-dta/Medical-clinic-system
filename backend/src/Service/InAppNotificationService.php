@@ -11,9 +11,31 @@ class InAppNotificationService
 {
     use LocatorAwareTrait;
 
-    public function notifyUser(int $userId, string $type, string $title, string $content): bool
+    public function notifyUser(
+        int $userId,
+        string $type,
+        string $title,
+        string $content,
+        ?string $dedupeKey = null
+    ): bool
     {
         try {
+            if ($dedupeKey !== null) {
+                $this->getTableLocator()->get('Notifications')->getConnection()->execute(
+                    'INSERT INTO notifications (user_id, type, title, content, dedupe_key)
+                     VALUES (:user_id, :type, :title, :content, :dedupe_key)
+                     ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING',
+                    [
+                        'user_id' => $userId,
+                        'type' => $type,
+                        'title' => $title,
+                        'content' => $content,
+                        'dedupe_key' => $dedupeKey,
+                    ]
+                );
+                return true;
+            }
+
             $table = $this->getTableLocator()->get('Notifications');
             $table->saveOrFail($table->newEntity([
                 'user_id' => $userId,
@@ -28,7 +50,13 @@ class InAppNotificationService
         }
     }
 
-    public function notifyRoles(array $roles, string $type, string $title, string $content): bool
+    public function notifyRoles(
+        array $roles,
+        string $type,
+        string $title,
+        string $content,
+        ?string $dedupeKeyPrefix = null
+    ): bool
     {
         try {
             $users = $this->getTableLocator()->get('Users')->find()
@@ -37,7 +65,10 @@ class InAppNotificationService
                 ->all();
             $delivered = true;
             foreach ($users as $user) {
-                if (!$this->notifyUser((int)$user->id, $type, $title, $content)) {
+                $dedupeKey = $dedupeKeyPrefix === null
+                    ? null
+                    : $dedupeKeyPrefix . ':user:' . (int)$user->id;
+                if (!$this->notifyUser((int)$user->id, $type, $title, $content, $dedupeKey)) {
                     $delivered = false;
                 }
             }
@@ -48,7 +79,13 @@ class InAppNotificationService
         }
     }
 
-    public function notifyAppointmentPatient(int $appointmentId, string $type, string $title, string $content): bool
+    public function notifyAppointmentPatient(
+        int $appointmentId,
+        string $type,
+        string $title,
+        string $content,
+        ?string $dedupeKey = null
+    ): bool
     {
         try {
             $appointment = $this->getTableLocator()->get('Appointments')->find()
@@ -58,14 +95,20 @@ class InAppNotificationService
             if (!$appointment->patient?->user_id) {
                 return true;
             }
-            return $this->notifyUser((int)$appointment->patient->user_id, $type, $title, $content);
+            return $this->notifyUser((int)$appointment->patient->user_id, $type, $title, $content, $dedupeKey);
         } catch (Throwable $exception) {
             Log::error(sprintf('Patient notification failed for appointment %d (%s): %s', $appointmentId, $type, $exception->getMessage()));
             return false;
         }
     }
 
-    public function notifyAppointmentDoctor(int $appointmentId, string $type, string $title, string $content): bool
+    public function notifyAppointmentDoctor(
+        int $appointmentId,
+        string $type,
+        string $title,
+        string $content,
+        ?string $dedupeKey = null
+    ): bool
     {
         try {
             $appointment = $this->getTableLocator()->get('Appointments')->find()
@@ -75,7 +118,7 @@ class InAppNotificationService
             if (!$appointment->doctor?->user_id) {
                 return true;
             }
-            return $this->notifyUser((int)$appointment->doctor->user_id, $type, $title, $content);
+            return $this->notifyUser((int)$appointment->doctor->user_id, $type, $title, $content, $dedupeKey);
         } catch (Throwable $exception) {
             Log::error(sprintf('Doctor notification failed for appointment %d (%s): %s', $appointmentId, $type, $exception->getMessage()));
             return false;

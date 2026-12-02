@@ -3,8 +3,9 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Search } from "lucide-react";
 import { api } from "../../services/api";
-import { useAuth } from "../../hooks/useAuth";
+import { useAuth } from "../../hooks/authContext";
 import type { Appointment, Doctor } from "../../types";
+import DoctorTransferDialog from "../../components/DoctorTransferDialog";
 
 const STATUS_TABS = [
   { key: "all", label: "Tất cả" },
@@ -40,6 +41,7 @@ export default function AdminAppointments() {
   const [patientSearch, setPatientSearch] = useState("");
   const [patientId, setPatientId] = useState<number | null>(null);
   const [queueDoctorId, setQueueDoctorId] = useState("");
+  const [transferAppointment, setTransferAppointment] = useState<Appointment | null>(null);
   const [walkInSuccess, setWalkInSuccess] = useState<string | null>(null);
   const today = format(new Date(), "yyyy-MM-dd");
 
@@ -273,8 +275,8 @@ export default function AdminAppointments() {
               return (
                 <tr key={a.id}>
                   <td className="px-4 py-3">
-                    <p className="font-medium text-gray-900">{(a.patient as any)?.full_name}</p>
-                    <p className="text-xs text-gray-400">{(a.patient as any)?.user?.phone}</p>
+                    <p className="font-medium text-gray-900">{a.patient?.full_name}</p>
+                    <p className="text-xs text-gray-400">{a.patient?.user?.phone}</p>
                   </td>
                   <td className="px-4 py-3">
                     <p className="text-gray-700">{a.doctor?.doctor_profile?.display_name}</p>
@@ -315,6 +317,16 @@ export default function AdminAppointments() {
                         </button>
                       </div>
                     )}
+                    {["admin", "receptionist"].includes(user?.role ?? "")
+                      && ["pending", "confirmed", "late"].includes(a.status)
+                      && !a.cancellation_requested_at && (
+                      <button
+                        onClick={() => setTransferAppointment(a)}
+                        className="mr-2 rounded-lg border border-primary/30 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/5"
+                      >
+                        Chuyển bác sĩ
+                      </button>
+                    )}
                     {["admin", "receptionist"].includes(user?.role ?? "") && ["confirmed", "late"].includes(a.status) && (
                       <button
                         onClick={() => checkInMutation.mutate(a.id)}
@@ -340,6 +352,18 @@ export default function AdminAppointments() {
           <p className="text-center text-gray-400 text-sm py-10">Không có lịch hẹn nào phù hợp.</p>
         )}
       </div>
+
+      {transferAppointment && (
+        <DoctorTransferDialog
+          appointment={transferAppointment}
+          scope="admin"
+          onClose={() => setTransferAppointment(null)}
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ["admin", "appointments"] });
+            queryClient.invalidateQueries({ queryKey: ["admin", "appointment-queue"] });
+          }}
+        />
+      )}
     </div>
   );
 }

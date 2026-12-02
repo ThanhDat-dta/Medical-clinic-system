@@ -1,7 +1,50 @@
-import { useState, useRef, useEffect, FormEvent } from "react";
+import { useState, useRef, useEffect, type FormEvent } from "react";
 import { MessageCircle, X, Send, Loader2, AlertTriangle } from "lucide-react";
+import axios from "axios";
 import { api } from "../services/api";
+import { getApiErrorPayload } from "../utils/apiError";
 import type { ChatMessage } from "../types";
+import ReactMarkdown from "react-markdown";
+
+type ChatOperationStatus =
+  | "sending"
+  | "pending"
+  | "unknown"
+  | "network-error"
+  | "conflict"
+  | "invalid-response"
+  | "error";
+
+type ChatWidgetMessage = ChatMessage & { operationKey?: string };
+
+type ChatOperation = {
+  key: string;
+  conversationId: number;
+  message: string;
+  status: ChatOperationStatus;
+  error?: string;
+};
+
+type ChatResponse = {
+  reply?: unknown;
+  request_status?: unknown;
+  error?: unknown;
+};
+
+function createChatIdempotencyKey(): string {
+  const cryptoApi = globalThis.crypto;
+
+  if (typeof cryptoApi.randomUUID === "function") {
+    return cryptoApi.randomUUID();
+  }
+
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 /**
  * ChatWidget - Chatbot AI hỗ trợ tư vấn/hỏi đáp cho bệnh nhân.
@@ -11,11 +54,20 @@ import type { ChatMessage } from "../types";
 export default function ChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [conversationId, setConversationId] = useState<number | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatWidgetMessage[]>([]);
+  const [operations, setOperations] = useState<ChatOperation[]>([]);
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [language, setLanguage] = useState<"vi" | "en">("vi");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const sendingRef = useRef(false);
+  const operationsRef = useRef(new Map<string, ChatOperation>());
+  const [restoreStatus, setRestoreStatus] = useState<
+    "idle" | "loading" | "ready" | "error"
+  >("idle");
+
+  const restorePromiseRef = useRef<Promise<void> | null>(null);
+  const restoreCompletedRef = useRef(false);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -28,53 +80,310 @@ export default function ChatWidget() {
     return data.conversation.id;
   }
 
+  function restoreConversation(): Promise<void> {
+    if (restoreCompletedRef.current) {
+      return Promise.resolve();
+    }
+
+    if (restorePromiseRef.current) {
+      return restorePromiseRef.current;
+    }
+
+    setRestoreStatus("loading");
+
+    const request = (async () => {
+      try {
+        const latestResponse = await api.get("/chat/conversations/latest");
+        const conversation = latestResponse.data?.conversation;
+
+        if (conversation === null || conversation === undefined) {
+          setConversationId(null);
+          setMessages([
+            {
+              role: "assistant",
+              content:
+                language === "vi"
+                  ? "Xin chào! Tôi là trợ lý AI của phòng khám. Tôi có thể giúp bạn tìm hiểu thông tin sức khỏe, hướng dẫn đặt lịch khám, hoặc gợi ý chuyên khoa phù hợp. Tôi không thể chẩn đoán hay kê đơn. Bạn cần hỗ trợ gì?"
+                  : "Hi! I'm the clinic's AI assistant. I can explain health information, guide you through booking, or suggest a relevant specialty. I cannot diagnose or prescribe. How can I help?",
+            },
+          ]);
+
+          restoreCompletedRef.current = true;
+          setRestoreStatus("ready");
+          return;
+        }
+
+        const conversationId = conversation.id;
+
+        if (
+          !Number.isSafeInteger(conversationId) ||
+          conversationId <= 0
+        ) {
+          throw new Error("Invalid conversation response.");
+        }
+
+        const historyResponse = await api.get(
+          `/chat/conversations/${conversationId}`,
+        );
+
+        const history = historyResponse.data?.messages;
+
+        if (!Array.isArray(history)) {
+          throw new Error("Invalid conversation history response.");
+        }
+
+        const validMessages = history.every((message: unknown) => {
+          if (typeof message !== "object" || message === null) {
+            return false;
+          }
+
+          const item = message as ChatMessage;
+
+          return (
+            ["user", "assistant", "system"].includes(item.role) &&
+            typeof item.content === "string" &&
+            (
+              item.id === undefined ||
+              (Number.isSafeInteger(item.id) && item.id > 0)
+            )
+          );
+        });
+
+        if (!validMessages) {
+          throw new Error("Invalid message in conversation history.");
+        }
+
+        setConversationId(conversationId);
+
+        if (conversation.language === "vi" || conversation.language === "en") {
+          setLanguage(conversation.language);
+        }
+
+        setMessages(history as ChatWidgetMessage[]);
+
+        restoreCompletedRef.current = true;
+        setRestoreStatus("ready");
+      } catch {
+        setRestoreStatus("error");
+      }
+    })();
+
+    restorePromiseRef.current = request.finally(() => {
+      restorePromiseRef.current = null;
+    });
+
+    return restorePromiseRef.current;
+  }
+
+  function saveOperation(operation: ChatOperation) {
+    operationsRef.current.set(operation.key, operation);
+    setOperations(Array.from(operationsRef.current.values()));
+  }
+
+  function removeOperation(key: string) {
+    operationsRef.current.delete(key);
+    setOperations(Array.from(operationsRef.current.values()));
+  }
+
+  function operationStatusText(operation: ChatOperation): string {
+    if (operation.status === "sending") {
+      return language === "vi" ? "Đang gửi yêu cầu..." : "Sending request...";
+    }
+    if (operation.status === "pending") {
+      return language === "vi"
+        ? "Yêu cầu đang được xử lý; chưa có phản hồi cuối cùng."
+        : "The request is still processing; no final reply is available.";
+    }
+    if (operation.status === "unknown") {
+      return language === "vi"
+        ? "Chưa xác định được kết quả. Hệ thống sẽ không tự gửi lại yêu cầu."
+        : "The outcome is unknown. The request will not be retried automatically.";
+    }
+    if (operation.status === "network-error") {
+      return language === "vi"
+        ? "Mất kết nối trước khi nhận được kết quả. Có thể thử lại cùng yêu cầu."
+        : "The connection failed before a result was received. You can retry this request.";
+    }
+    if (operation.status === "conflict") {
+      return language === "vi"
+        ? "Khóa yêu cầu đã gắn với nội dung khác. Không gửi lại bằng khóa mới."
+        : "This request key is already associated with different content. It was not resent with a new key.";
+    }
+    if (operation.status === "invalid-response") {
+      return language === "vi"
+        ? "Phản hồi không hợp lệ; yêu cầu chưa được xác nhận hoàn tất."
+        : "The response was invalid; completion has not been confirmed.";
+    }
+
+    return operation.error
+      ?? (language === "vi" ? "Không thể hoàn tất yêu cầu." : "The request could not be completed.");
+  }
+
+  async function sendOperation(operation: ChatOperation) {
+    saveOperation({ ...operation, status: "sending", error: undefined });
+
+    try {
+      const response = await api.post<ChatResponse>(
+        `/chat/conversations/${operation.conversationId}/messages`,
+        { message: operation.message },
+        { headers: { "Idempotency-Key": operation.key } },
+      );
+      const errorCode = typeof response.data?.error === "string"
+        ? response.data.error
+        : undefined;
+
+      if (response.status === 202 || errorCode === "CHAT_REQUEST_PENDING") {
+        saveOperation({ ...operation, status: "pending" });
+        return;
+      }
+
+      if (response.status === 409 || errorCode === "CHAT_IDEMPOTENCY_CONFLICT") {
+        saveOperation({ ...operation, status: "conflict" });
+        return;
+      }
+
+      if (errorCode === "CHAT_REQUEST_UNKNOWN") {
+        saveOperation({ ...operation, status: "unknown" });
+        return;
+      }
+
+      const reply = response.data?.reply;
+      if (
+        response.status >= 200
+        && response.status < 300
+        && response.data?.request_status === "completed"
+        && typeof reply === "string"
+        && reply.trim() !== ""
+      ) {
+        setMessages((current) => [...current, { role: "assistant", content: reply }]);
+        removeOperation(operation.key);
+        return;
+      }
+
+      saveOperation({
+        ...operation,
+        status: "invalid-response",
+        error: language === "vi"
+          ? "Phản hồi từ máy chủ không đúng định dạng."
+          : "The server response did not match the expected format.",
+      });
+    } catch (error: unknown) {
+      const payload = getApiErrorPayload(error);
+      const errorCode = payload?.error;
+      const status = axios.isAxiosError(error)
+        ? error.response?.status
+        : payload?.status;
+
+      if (status === 409 || errorCode === "CHAT_IDEMPOTENCY_CONFLICT") {
+        saveOperation({ ...operation, status: "conflict" });
+        return;
+      }
+
+      if (status === 503 && errorCode === "CHAT_REQUEST_UNKNOWN") {
+        saveOperation({ ...operation, status: "unknown" });
+        return;
+      }
+
+      if (axios.isAxiosError(error) && !error.response) {
+        saveOperation({ ...operation, status: "network-error" });
+        return;
+      }
+
+      saveOperation({
+        ...operation,
+        status: "error",
+        error: typeof errorCode === "string"
+          ? errorCode
+          : language === "vi"
+            ? "Xin lỗi, hiện tôi chưa thể phản hồi. Vui lòng thử lại sau hoặc liên hệ trực tiếp phòng khám."
+            : "Sorry, I cannot respond right now. Please try again later or contact the clinic.",
+      });
+    }
+  }
+
+  async function runOperationAction(action: () => Promise<void>) {
+    if (sendingRef.current) return;
+
+    sendingRef.current = true;
+    setIsSending(true);
+    try {
+      await action();
+    } finally {
+      sendingRef.current = false;
+      setIsSending(false);
+    }
+  }
+
+  async function retryOperation(key: string) {
+    const operation = operationsRef.current.get(key);
+    if (!operation || operation.status !== "network-error") return;
+
+    await runOperationAction(() => sendOperation(operation));
+  }
+
+  async function checkOperationStatus(key: string) {
+    const operation = operationsRef.current.get(key);
+    if (
+      !operation
+      || (operation.status !== "pending" && operation.status !== "invalid-response")
+    ) {
+      return;
+    }
+
+    await runOperationAction(() => sendOperation(operation));
+  }
+
   async function handleOpen() {
     setIsOpen(true);
-    if (!conversationId) {
-      setMessages([
-        {
-          role: "assistant",
-          content:
-            language === "vi"
-                ? "Xin chào! Tôi là trợ lý AI của phòng khám. Tôi có thể giúp bạn tìm hiểu thông tin sức khỏe, hướng dẫn đặt lịch khám, hoặc gợi ý chuyên khoa phù hợp. Tôi không thể chẩn đoán hay kê đơn. Bạn cần hỗ trợ gì?"
-                : "Hi! I'm the clinic's AI assistant. I can explain health information, guide you through booking, or suggest a relevant specialty. I cannot diagnose or prescribe. How can I help?",
-        },
-      ]);
-    }
+    await restoreConversation();
   }
 
   async function handleSend(e: FormEvent) {
     e.preventDefault();
-    if (!input.trim() || isSending) return;
-
     const userMessage = input.trim();
-    setInput("");
-    setMessages((m) => [...m, { role: "user", content: userMessage }]);
-    setIsSending(true);
-
-    try {
-      const convId = await ensureConversation();
-      const { data } = await api.post(`/chat/conversations/${convId}/messages`, { message: userMessage });
-      setMessages((m) => [...m, { role: "assistant", content: data.reply }]);
-    } catch (err: any) {
-      const status = err?.response?.status;
-      const serverMessage = err?.response?.data?.error;
-      const errorMessage =
-        status === 503
-            ? serverMessage ?? "Chatbot AI hiện chưa sẵn sàng. Vui lòng thử lại sau."
-            : serverMessage ?? "Xin lỗi, hiện tôi chưa thể phản hồi. Vui lòng thử lại sau hoặc liên hệ trực tiếp phòng khám.";
-
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: errorMessage,
-        },
-      ]);
-    } finally {
-      setIsSending(false);
+    if (
+      !userMessage ||
+      sendingRef.current ||
+      restoreStatus !== "ready"
+    ) {
+      return;
     }
+
+    await runOperationAction(async () => {
+      try {
+        const convId = await ensureConversation();
+        const operation: ChatOperation = {
+          key: createChatIdempotencyKey(),
+          conversationId: convId,
+          message: userMessage,
+          status: "sending",
+        };
+
+        saveOperation(operation);
+        setMessages((current) => [
+          ...current,
+          { role: "user", content: userMessage, operationKey: operation.key },
+        ]);
+        setInput("");
+        await sendOperation(operation);
+      } catch (error: unknown) {
+        const serverMessage = getApiErrorPayload(error)?.error;
+        setMessages((current) => [
+          ...current,
+          {
+            role: "assistant",
+            content: typeof serverMessage === "string"
+              ? serverMessage
+              : language === "vi"
+                ? "Không thể bắt đầu cuộc trò chuyện. Nội dung vẫn được giữ lại để bạn thử lại."
+                : "Could not start the conversation. Your message is still available to try again.",
+          },
+        ]);
+      }
+    });
   }
+
+  const operationsByKey = new Map(operations.map((operation) => [operation.key, operation]));
 
   if (!isOpen) {
     return (
@@ -119,19 +428,116 @@ export default function ChatWidget() {
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-        {messages.map((m, i) => (
-          <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-            <div
-              className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap ${
-                m.role === "user"
-                  ? "bg-primary text-white rounded-br-sm"
-                  : "bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-bl-sm"
-              }`}
-            >
-              {m.content}
-            </div>
+        {restoreStatus === "loading" && (
+          <div role="status" className="text-center text-sm text-gray-500">
+            {language === "vi"
+              ? "Đang tải cuộc trò chuyện..."
+              : "Loading conversation..."}
           </div>
-        ))}
+        )}
+
+        {restoreStatus === "error" && (
+          <div role="alert" className="text-center text-sm text-red-600">
+            <p>
+              {language === "vi"
+                ? "Không thể tải lịch sử trò chuyện. Tin nhắn hiện tại được giữ nguyên."
+                : "Could not load conversation history. Current messages are preserved."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void restoreConversation()}
+              className="mt-2 underline"
+            >
+              {language === "vi" ? "Thử tải lại" : "Retry loading"}
+            </button>
+          </div>
+        )}
+        {messages.map((m, i) => {
+          const operation = m.operationKey
+            ? operationsByKey.get(m.operationKey)
+            : undefined;
+
+          return (
+            <div
+              key={m.operationKey ?? m.id ?? i}
+              className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
+            >
+              <div
+                className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${
+                  m.role === "user"
+                    ? "whitespace-pre-wrap bg-primary text-white rounded-br-sm"
+                    : "whitespace-normal bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-bl-sm"
+                }`}
+              >
+                {m.role === "assistant" ? (
+                  <ReactMarkdown
+                    components={{
+                      p: ({ children }) => (
+                        <p className="mb-1 last:mb-0">{children}</p>
+                      ),
+                      strong: ({ children }) => (
+                        <strong className="font-semibold">{children}</strong>
+                      ),
+                      em: ({ children }) => (
+                        <em>{children}</em>
+                      ),
+                      ul: ({ children }) => (
+                        <ul className="my-1 list-disc pl-5">{children}</ul>
+                      ),
+                      ol: ({ children }) => (
+                        <ol className="my-1 list-decimal pl-5">{children}</ol>
+                      ),
+                      li: ({ children }) => (
+                        <li className="mb-0.5">{children}</li>
+                      ),
+                      h2: ({ children }) => (
+                        <h2 className="mb-1 mt-2 text-base font-semibold">{children}</h2>
+                      ),
+                      h3: ({ children }) => (
+                        <h3 className="mb-1 mt-2 font-semibold">{children}</h3>
+                      ),
+                      code: ({ children }) => (
+                        <code className="rounded bg-gray-200 px-1 py-0.5 dark:bg-gray-700">
+                          {children}
+                        </code>
+                      ),
+                    }}
+                  >
+                    {m.content}
+                  </ReactMarkdown>
+                ) : (
+                  m.content
+                )}
+
+                {operation && (
+                  <div className="mt-2 text-xs" role="status" aria-live="polite">
+                    <p>{operationStatusText(operation)}</p>
+                    {operation.status === "network-error" && (
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => void retryOperation(operation.key)}
+                        className="mt-1 underline disabled:opacity-60"
+                      >
+                        {language === "vi" ? "Thử lại cùng yêu cầu" : "Retry the same request"}
+                      </button>
+                    )}
+                    {(operation.status === "pending" || operation.status === "invalid-response") && (
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => void checkOperationStatus(operation.key)}
+                        className="mt-1 underline disabled:opacity-60"
+                      >
+                        {language === "vi" ? "Kiểm tra trạng thái" : "Check status"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
         {isSending && (
           <div className="flex justify-start">
             <div className="bg-gray-100 dark:bg-gray-800 rounded-2xl px-3 py-2 flex items-center gap-1">
@@ -145,13 +551,18 @@ export default function ChatWidget() {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          disabled={restoreStatus !== "ready" || isSending}
           maxLength={1000}
           placeholder={language === "vi" ? "Nhập câu hỏi của bạn..." : "Type your question..."}
           className="flex-1 rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
         <button
           type="submit"
-          disabled={isSending || !input.trim()}
+          disabled={
+            restoreStatus !== "ready" ||
+            isSending ||
+            !input.trim()
+          }
           className="w-9 h-9 rounded-lg bg-primary text-white flex items-center justify-center disabled:opacity-60"
         >
           <Send className="w-4 h-4" />

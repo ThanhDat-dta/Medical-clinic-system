@@ -2,6 +2,7 @@ import { useState, FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { UserPlus, Loader2 } from "lucide-react";
 import { api } from "../services/api";
+import { getApiErrorMessage, getApiErrorPayload } from "../utils/apiError";
 
 export default function RegisterPage() {
   const navigate = useNavigate();
@@ -22,9 +23,10 @@ export default function RegisterPage() {
     try {
       await api.post("/auth/register", form);
       navigate(`/verify-email?email=${encodeURIComponent(form.email.trim())}`);
-    } catch (err: any) {
-      setError(err?.response?.data?.error ?? "Đăng ký thất bại. Vui lòng thử lại.");
-      setShowVerifyLink(Boolean(err?.response?.data?.can_resend_verification && form.email.trim()));
+    } catch (err: unknown) {
+      const errorPayload = getApiErrorPayload(err);
+      setError(getApiErrorMessage(err, "Đăng ký thất bại. Vui lòng thử lại."));
+      setShowVerifyLink(Boolean(errorPayload?.can_resend_verification && form.email.trim()));
     } finally {
       setIsLoading(false);
     }

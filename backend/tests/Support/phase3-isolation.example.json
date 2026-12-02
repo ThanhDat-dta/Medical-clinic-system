@@ -1,0 +1,22 @@
+{
+  "approval": {
+    "status": "NOT_APPROVED",
+    "approved_by": "",
+    "approved_at": "",
+    "expires_at": "",
+    "environment_id": ""
+  },
+  "api": {
+    "base_url": "",
+    "instance_id": "",
+    "key_id": ""
+  },
+  "database": {
+    "host_ip": "",
+    "port": "5432",
+    "name": "",
+    "system_identifier": "",
+    "database_oid": "",
+    "schema_oid": ""
+  }
+}

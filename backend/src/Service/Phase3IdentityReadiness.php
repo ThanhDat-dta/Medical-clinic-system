@@ -10,13 +10,17 @@ final class Phase3IdentityReadiness
     public const SCHEMA_REVISION = 'v28';
 
     public const SCHEMA_MANIFEST_SHA256 =
-        '544e6f3758e334decbba08d1b4d74888085d04723c3b9775757dcfa7ecc0c9c3';
+        '50e94409dbbac19d7475d6aa1697d8f9dd578bd36d4d835ebe10cfe471329539';
 
     private const DATABASE_PATTERN =
-        '/\Amcs_phase3_test_[a-z0-9_]{3,47}\z/';
+        '/\A(?:mcs_phase3_test_[a-z0-9_]{3,47}|mcs_txn_test_v28_20261126)\z/';
 
     private const IDENTITY_QUERY = <<<'SQL'
 SELECT
+    (
+        SELECT system_identifier::text
+        FROM pg_control_system()
+    ) AS system_identifier,
     current_database() AS database_name,
     (
         SELECT oid::text
@@ -33,7 +37,7 @@ SELECT
     ) AS schema_oid
 SQL;
 
-private const STAMP_QUERY = <<<'SQL'
+    private const STAMP_QUERY = <<<'SQL'
 SELECT manifest_sha256, schema_revision
 FROM public.phase3_api_schema_manifest
 WHERE singleton IS TRUE
@@ -118,6 +122,7 @@ SQL;
         }
 
         foreach ([
+            'system_identifier',
             'database_name',
             'database_oid',
             'server_address',
@@ -130,6 +135,7 @@ SQL;
             }
         }
 
+        $systemIdentifier = (string)$row['system_identifier'];
         $databaseName = (string)$row['database_name'];
         $databaseOid = (string)$row['database_oid'];
         $serverAddress = (string)$row['server_address'];
@@ -138,7 +144,13 @@ SQL;
         $schemaOid = (string)$row['schema_oid'];
 
         if (
-            $databaseName === ''
+            !preg_match('/\A[1-9][0-9]*\z/', $systemIdentifier)
+            || strlen($systemIdentifier) > strlen('18446744073709551615')
+            || (
+                strlen($systemIdentifier) === strlen('18446744073709551615')
+                && strcmp($systemIdentifier, '18446744073709551615') > 0
+            )
+            || $databaseName === ''
             || !ctype_digit($databaseOid)
             || (int)$databaseOid < 1
             || @inet_pton($serverAddress) === false
@@ -155,6 +167,7 @@ SQL;
         }
 
         return [
+            'system_identifier' => $systemIdentifier,
             'database_name' => $databaseName,
             'database_oid' => $databaseOid,
             'server_address' => $serverAddress,

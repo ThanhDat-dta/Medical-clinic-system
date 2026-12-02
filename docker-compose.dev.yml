@@ -1,0 +1,51 @@
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ./database/setup.sql:/docker-entrypoint-initdb.d/00-setup.sql:ro
+      - ./database/migrations:/docker-entrypoint-initdb.d/migrations:ro
+      - ./database/seeds:/docker-entrypoint-initdb.d/seeds:ro
+
+  redis:
+    ports:
+      - "127.0.0.1:${DEV_REDIS_PORT:-6379}:6379"
+
+  backend:
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/var/www/html
+      - ./storage:/var/www/html/storage
+    ports:
+      - "127.0.0.1:${DEV_BACKEND_PORT:-8080}:80"
+    environment:
+      APP_ENV: development
+      APP_DEBUG: "true"
+
+  queue_worker:
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/var/www/html
+      - ./storage:/var/www/html/storage
+
+  queue_scheduler:
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/var/www/html
+
+  frontend:
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "127.0.0.1:${DEV_FRONTEND_PORT:-5173}:5173"
+    environment:
+      VITE_API_BASE_URL: http://localhost:${DEV_BACKEND_PORT:-8080}/api
+
+  mailpit:
+    ports:
+      - "127.0.0.1:${DEV_MAILPIT_WEB_PORT:-8025}:8025"
+      - "127.0.0.1:${DEV_MAILPIT_SMTP_PORT:-1025}:1025"

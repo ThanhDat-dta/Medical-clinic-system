@@ -10,9 +10,7 @@ namespace App\Integration\AI;
  */
 interface AiProviderInterface
 {
-    /**
-     * @param array<int, array{role: string, content: string}> $messages Lịch sử hội thoại (bao gồm system prompt)
-     * @return array{content: string, tokensUsed: int}
-     */
+    public function validateConfiguration(): void;
+
     public function chat(array $messages): array;
 }
