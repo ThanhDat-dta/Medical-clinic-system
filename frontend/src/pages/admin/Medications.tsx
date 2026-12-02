@@ -424,7 +424,7 @@ export default function AdminManageMedications() {
                   <td className="px-4 py-3">
                     {m.category && <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">{m.category}</span>}
                   </td>
-                  <td className={`px-4 py-3 font-medium ${numericValue(m.stock_quantity) <= numericValue(m.low_stock_threshold) ? "text-amber-600" : "text-gray-700"}`}>                  
+                  <td className={`px-4 py-3 font-medium ${numericValue(m.stock_quantity) <= numericValue(m.low_stock_threshold) ? "text-amber-600" : "text-gray-700"}`}>
                     <>
   <span>{formatNumber(m.stock_quantity)}</span>
   {" "}

@@ -463,5 +463,3 @@ describe("Reception intake flows", () => {
     });
   });
 });
-
-
