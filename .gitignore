@@ -42,3 +42,5 @@ storage/private/*
 
 /backups/gemini_diagnostics_20261128_120518/
 /docker-compose.yml.backup-before-api-port
+
+/frontend/tsconfig.tsbuildinfo
