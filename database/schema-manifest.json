@@ -146,7 +146,7 @@
                           },
                           {
                               "path":  "database/migrations/production_setup.sql",
-                              "sha256":  "0EA9DAB7C68D885E2743FC053198599EF0DB5268245A9E4108906CAEF8F6F325"
+                              "sha256":  "47D5C1E6251EC78FE7E0F1C42922F3333B674199465470A2E0401DDE03841B96"
                           },
                           {
                               "path":  "database/seeds/seed.sql",
@@ -185,7 +185,8 @@
                             "database/migrations/schema_v25_patient_idempotency_snapshot.sql",
                             "database/migrations/schema_v26_doctor_row_lock_function.sql",
                             "database/migrations/schema_v27_late_arrival_defer_idempotency.sql",
-                            "database/migrations/schema_v28_chat_ai_idempotency_reservations.sql"
+                            "database/migrations/schema_v28_chat_ai_idempotency_reservations.sql",
+                            "database/migrations/schema_v29_doctor_qualification_reviews.sql"
                         ],
     "files":  [
                   {
@@ -373,6 +374,12 @@
                       "kind": "supplement",
                       "superseded": false,
                       "sha256": "5C5F7B7713ECDA4B94AA5600F17C010187D4985B844614A102CB198D2A041F7C"
+                  },
+                  {
+                      "path": "database/migrations/schema_v29_doctor_qualification_reviews.sql",
+                      "kind": "supplement",
+                      "superseded": false,
+                      "sha256": "246631C2A3D4450722EDF2FD5E482D20F2FF23FE190EB7B04C9B3872CA3165DE"
                   }
               ]
 }

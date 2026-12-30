@@ -140,33 +140,44 @@ final class AuditLoggerTransactionTest extends TestCase
 
     public function testUnconfirmedBeginStopsBeforeAnyOperationWrite(): void
     {
-        $connection = $this->getMockBuilder(Connection::class)
-            ->disableOriginalConstructor()
-            ->onlyMethods(['begin', 'commit', 'rollback', 'inTransaction', 'getWriteDriver', 'execute'])
-            ->getMock();
-        $connection->method('inTransaction')->willReturn(false);
-        $connection->expects(self::never())->method('execute');
-        $connection->expects(self::never())->method('begin');
         $driver = $this->getMockBuilder(Postgres::class)
             ->disableOriginalConstructor()
             ->onlyMethods(['inTransaction', 'beginTransaction', 'commitTransaction', 'rollbackTransaction'])
             ->getMock();
+
         $driver->method('inTransaction')->willReturn(false);
         $driver->expects(self::once())->method('beginTransaction')->willReturn(false);
         $driver->expects(self::never())->method('commitTransaction');
         $driver->expects(self::never())->method('rollbackTransaction');
+
+        $connection = $this->getMockBuilder(Connection::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['begin', 'commit', 'rollback', 'inTransaction', 'getWriteDriver', 'execute'])
+            ->getMock();
+
+        $connection->method('inTransaction')->willReturn(false);
         $connection->method('getWriteDriver')->willReturn($driver);
+        $connection->expects(self::once())
+            ->method('begin')
+            ->willReturnCallback(static function () use ($driver): void {
+                $driver->beginTransaction();
+            });
+        $connection->expects(self::never())->method('execute');
         $connection->expects(self::never())->method('commit');
         $connection->expects(self::never())->method('rollback');
+
         $idempotencyTable = $this->createMock(Table::class);
         $idempotencyTable->method('getConnection')->willReturn($connection);
+
         $auditTable = $this->createMock(Table::class);
         $auditTable->method('getConnection')->willReturn($connection);
+
         $locator = $this->createMock(LocatorInterface::class);
         $locator->method('get')->willReturnMap([
             ['ClinicOperationIdempotency', [], $idempotencyTable],
             ['AuditLogs', [], $auditTable],
         ]);
+
         $service = new ClinicOperationsService();
         $service->setTableLocator($locator);
         $method = new ReflectionMethod(ClinicOperationsService::class, 'runIdempotent');

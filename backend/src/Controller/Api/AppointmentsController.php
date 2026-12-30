@@ -50,7 +50,11 @@ class AppointmentsController extends AppController
         $status = $this->request->getQuery('status'); // upcoming|past|cancelled
         $query = $this->fetchTable('Appointments')->find()
             ->where(['patient_id' => $patient->id])
-            ->contain(['Doctors.DoctorProfiles', 'Specialties'])
+            ->contain([
+                'Doctors.DoctorProfiles',
+                'Doctors.Specialties',
+                'Specialties',
+            ])
             ->order(['scheduled_at' => 'DESC']);
 
         if ($status === 'upcoming') {
@@ -191,7 +195,12 @@ class AppointmentsController extends AppController
     public function view($id)
     {
         $this->requireRole(['patient', 'doctor', 'receptionist', 'admin']);
-        $contain = ['Doctors.DoctorProfiles', 'Patients', 'Specialties'];
+        $contain = [
+            'Doctors.DoctorProfiles',
+            'Doctors.Specialties',
+            'Patients',
+            'Specialties',
+        ];
         if ($this->currentUserRole() === 'patient') {
             $contain['MedicalRecords'] = static fn($query) => $query->where(['MedicalRecords.is_published' => true]);
         } elseif ($this->currentUserRole() === 'doctor') {

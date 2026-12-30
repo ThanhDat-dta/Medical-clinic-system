@@ -5,12 +5,19 @@ interface ApiErrorPayload {
   error?: string;
   requires_verification?: boolean;
   can_resend_verification?: boolean;
+  verification_required?: boolean;
+  doctor_id?: number;
   errors?: unknown;
 }
 
 export function getApiErrorPayload(error: unknown): ApiErrorPayload | undefined {
   if (!axios.isAxiosError<ApiErrorPayload>(error)) return undefined;
   return error.response?.data;
+}
+
+export function getApiHttpStatus(error: unknown): number | undefined {
+  if (!axios.isAxiosError(error)) return undefined;
+  return error.response?.status;
 }
 
 export function getApiErrorMessage(error: unknown, fallback: string): string {

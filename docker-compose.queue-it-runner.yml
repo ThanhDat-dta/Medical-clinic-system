@@ -1,0 +1,37 @@
+services:
+  runner:
+    image: medical-clinic-backend:development
+    container_name: mcs-queue-it-runner
+    working_dir: /var/www/html
+    command: ["sh", "-lc", "sleep infinity"]
+    restart: "no"
+    environment:
+      APP_ENV: test
+      APP_DEBUG: "false"
+      DB_HOST: mcs-queue-it-postgres
+      DB_PORT: "5432"
+      DB_DATABASE: ${POSTGRES_DB:?POSTGRES_DB is required}
+      DB_USERNAME: ${RUNTIME_USERNAME:?RUNTIME_USERNAME is required}
+      DB_PASSWORD: ${RUNTIME_PASSWORD:?RUNTIME_PASSWORD is required}
+      SMTP_HOST: mcs-queue-it-mailpit
+      SMTP_PORT: "1025"
+      SMTP_TIMEOUT_SECONDS: "15"
+    volumes:
+      - type: bind
+        source: ./backend
+        target: /var/www/html
+        read_only: true
+      - type: bind
+        source: ./infrastructure/queue-it/empty.env
+        target: /var/www/html/.env
+        read_only: true
+    tmpfs:
+      - /var/www/html/logs
+      - /var/www/html/tmp
+    networks:
+      - queue_it
+
+networks:
+  queue_it:
+    external: true
+    name: mcs_queue_it_net

@@ -19,12 +19,17 @@ final class ReadmissionIdempotencyTest extends TestCase
         $hash = $this->payloadHash('Synthetic return');
         [$service, $queries] = $this->serviceWithStatements([
             $this->rowCountStatement(0),
-            $this->rowStatement(['request_hash' => $hash, 'resource_id' => 88, 'resource_type' => 'QueueEntry']),
+            $this->rowStatement([
+                'request_hash' => $hash,
+                'resource_id' => 88,
+                'resource_type' => 'QueueEntry',
+            ]),
+            $this->rowStatement(['employment_status' => 'active']),
         ]);
         $result = $service->readmission(42, 'Synthetic return', 3, null, 9, 'same-key', null);
 
         self::assertSame(['id' => 88, 'resource_type' => 'QueueEntry', 'replayed' => true], $result);
-        self::assertCount(2, $queries->sql);
+        self::assertCount(3, $queries->sql);
     }
 
     public function testSameKeyWithChangedPayloadIsRejectedBeforeDomainWrites(): void
@@ -54,6 +59,11 @@ final class ReadmissionIdempotencyTest extends TestCase
                 'request_hash' => $this->payloadHash('Synthetic return'),
                 'resource_id' => null,
             ]),
+            // beforeReplay: kiểm tra bác sĩ
+            $this->rowStatement(['employment_status' => 'active']),
+            // Callback readmission: kiểm tra bác sĩ lần thứ hai
+            $this->rowStatement(['employment_status' => 'active']),
+            // Truy vấn dữ liệu nghiệp vụ
             $this->rowStatement(['patient_id' => 5, 'appointment_id' => null]),
             $this->rowStatement(['id' => 5]),
             $this->rowStatement(['id' => 42, 'patient_id' => 5, 'status' => 'closed']),
@@ -65,8 +75,11 @@ final class ReadmissionIdempotencyTest extends TestCase
         } catch (RuntimeException $exception) {
             self::assertSame('READMISSION_NOT_ALLOWED', $exception->getMessage());
         }
-        self::assertCount(6, $queries->sql);
-        self::assertStringContainsString('WHERE previous_check_in_id = :id', $queries->sql[5]);
+        self::assertCount(8, $queries->sql);
+        self::assertStringContainsString(
+            'WHERE previous_check_in_id = :id',
+            $queries->sql[7]
+        );
     }
 
     public function testLegacyRequeueRejectsWithoutResolvingAnyTable(): void
@@ -133,20 +146,26 @@ final class ReadmissionIdempotencyTest extends TestCase
             return true;
         });
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
-        $connection->method('begin')->willReturnCallback(static function () use (&$active): void {
-            $active = true;
-        });
-        $connection->method('commit')->willReturnCallback(static function () use (&$active): bool {
-            $active = false;
 
-            return true;
-        });
-        $connection->method('rollback')->willReturnCallback(static function () use (&$active): bool {
-            $active = false;
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
 
-            return true;
-        });
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $queries = (object)['sql' => []];
         $connection->expects(self::exactly(count($statements)))->method('execute')->willReturnCallback(
             static function (string $sql) use ($queries, $statements): StatementInterface {

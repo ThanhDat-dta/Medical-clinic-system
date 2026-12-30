@@ -137,7 +137,7 @@ describe("Admin doctor management", () => {
     renderManageDoctors();
     fireEvent.click(screen.getByRole("button", { name: /Thêm bác sĩ/ }));
     fireEvent.change(screen.getByPlaceholderText("Nguyễn Văn A"), { target: { value: "New Synthetic Doctor" } });
-    fireEvent.change(screen.getByPlaceholderText("Nhập email hoặc dùng ô điện thoại"), {
+    fireEvent.change(screen.getByPlaceholderText("Nhập email của bác sĩ"), {
       target: { value: "new.synthetic@example.com" },
     });
     fireEvent.change(screen.getByPlaceholderText("Ít nhất 8 ký tự"), { target: { value: "synthetic-password" } });
@@ -152,11 +152,136 @@ describe("Admin doctor management", () => {
       expect(api.post).toHaveBeenCalledWith("/admin/doctors", expect.objectContaining({
         display_name: "New Synthetic Doctor",
         email: "new.synthetic@example.com",
-        primary_specialty_id: "21",
+        primary_specialty_id: 21,
       }));
     });
     expect(await screen.findByText("Đã tạo tài khoản bác sĩ")).toBeInTheDocument();
     expect(screen.getByText("synthetic-login")).toBeInTheDocument();
+  });
+
+  it("shows the created-doctor verification-pending state after HTTP 503 without retrying creation", async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      Object.assign(new Error("Verification email unavailable"), {
+        isAxiosError: true,
+        response: {
+          status: 503,
+          data: {
+            error: "Verification email could not be queued",
+            verification_required: true,
+            doctor_id: 502,
+          },
+        },
+      }),
+    );
+
+    renderManageDoctors();
+
+    fireEvent.click(screen.getByRole("button", { name: /Thêm bác sĩ/ }));
+
+    fireEvent.change(screen.getByPlaceholderText("Nguyễn Văn A"), {
+      target: { value: "New Synthetic Doctor" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Nhập email của bác sĩ"), {
+      target: { value: "new.synthetic@example.com" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Ít nhất 8 ký tự"), {
+      target: { value: "synthetic-password" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Số chứng chỉ hành nghề"), {
+      target: { value: "SYNTHETIC-LICENSE-NEW" },
+    });
+
+    await screen.findByRole("option", { name: "Synthetic specialty" });
+
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "21" },
+    });
+
+    fireEvent.submit(
+      screen.getByRole("heading", {
+        name: "Thêm bác sĩ & tạo tài khoản",
+      }).closest("form") as HTMLFormElement,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Đã tạo bác sĩ nhưng chưa gửi được email xác thực",
+    });
+
+    expect(dialog).toHaveTextContent("502");
+    expect(dialog).toHaveTextContent("Không tạo lại tài khoản này");
+    expect(screen.queryByPlaceholderText("Nguyễn Văn A")).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("synthetic-password");
+
+    expect(api.post).toHaveBeenCalledOnce();
+    expect(api.post).toHaveBeenCalledWith(
+      "/admin/doctors",
+      expect.objectContaining({
+        display_name: "New Synthetic Doctor",
+        email: "new.synthetic@example.com",
+        primary_specialty_id: 21,
+      }),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Đóng" }));
+
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Đã tạo bác sĩ nhưng chưa gửi được email xác thực",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("displays the backend conflict message when doctor creation returns HTTP 409", async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      Object.assign(new Error("Conflict"), {
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: {
+            error: "Synthetic license conflict",
+          },
+        },
+      }),
+    );
+
+    renderManageDoctors();
+
+    fireEvent.click(screen.getByRole("button", { name: /Thêm bác sĩ/ }));
+
+    fireEvent.change(screen.getByPlaceholderText("Nguyễn Văn A"), {
+      target: { value: "New Synthetic Doctor" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Nhập email của bác sĩ"), {
+      target: { value: "new.synthetic@example.com" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Ít nhất 8 ký tự"), {
+      target: { value: "synthetic-password" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Số chứng chỉ hành nghề"), {
+      target: { value: "SYNTHETIC-LICENSE-CONFLICT" },
+    });
+
+    await screen.findByRole("option", { name: "Synthetic specialty" });
+
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "21" },
+    });
+
+    fireEvent.submit(
+      screen.getByRole("heading", {
+        name: "Thêm bác sĩ & tạo tài khoản",
+      }).closest("form") as HTMLFormElement,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Synthetic license conflict",
+    );
+
+    expect(
+      screen.queryByText("Đã tạo tài khoản bác sĩ"),
+    ).not.toBeInTheDocument();
+
+    expect(api.post).toHaveBeenCalledOnce();
   });
 
   it("edits a doctor through the existing admin API and refreshes the list", async () => {

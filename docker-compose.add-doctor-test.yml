@@ -1,0 +1,10 @@
+﻿services:
+  backend:
+    env_file: !override
+      - ./.env.phase1-test
+      - ./.env.add-doctor-api
+
+  queue_worker:
+    env_file: !override
+      - ./.env.phase1-test
+      - ./.env.add-doctor-worker

@@ -57,6 +57,7 @@ return function (RouteBuilder $routes): void {
         $routes->connect('/medical-records/{id}', ['controller' => 'MedicalRecords', 'action' => 'view'], ['_method' => 'GET'])->setPass(['id']);
         $routes->get('/medical-images', ['controller' => 'MedicalImages', 'action' => 'index']);
         $routes->get('/medical-images/{id}/url', ['controller' => 'MedicalImages', 'action' => 'url'])->setPass(['id']);
+        $routes->get('/medical-images/{id}/content', ['controller' => 'MedicalImages', 'action' => 'content'])->setPass(['id']);
         $routes->connect('/medical-images', ['controller' => 'MedicalImages', 'action' => 'add'], ['_method' => 'POST']);
         $routes->get('/reviews', ['controller' => 'Reviews', 'action' => 'index']);
         $routes->get('/reviews/eligible', ['controller' => 'Reviews', 'action' => 'eligible']);
@@ -138,6 +139,7 @@ return function (RouteBuilder $routes): void {
             $routes->post('/qualifications/{id}/document', ['controller' => 'Qualifications', 'action' => 'uploadDocument'])->setPass(['id']);
 
             $routes->post('/medical-records', ['prefix' => 'Api', 'controller' => 'MedicalRecords', 'action' => 'add']);
+            $routes->patch('/medical-records/{id}', ['prefix' => 'Api', 'controller' => 'MedicalRecords', 'action' => 'edit',])->setPass(['id']);
             $routes->patch('/medical-records/{id}/publish', ['prefix' => 'Api', 'controller' => 'MedicalRecords', 'action' => 'publish'])->setPass(['id']);
         });
 
@@ -208,6 +210,7 @@ return function (RouteBuilder $routes): void {
             $routes->patch('/doctor-verifications/{id}/approve', ['controller' => 'DoctorVerifications', 'action' => 'approve'])->setPass(['id']);
             $routes->patch('/doctor-verifications/{id}/reject', ['controller' => 'DoctorVerifications', 'action' => 'reject'])->setPass(['id']);
             $routes->get('/doctor-verifications/{id}/document', ['controller' => 'DoctorVerifications', 'action' => 'document'])->setPass(['id']);
+            $routes->get('/doctor-verifications/{id}/document/content', ['controller' => 'DoctorVerifications', 'action' => 'documentContent'])->setPass(['id']);
 
             // Cài đặt hệ thống
             $routes->get('/settings', ['controller' => 'Settings', 'action' => 'index']);

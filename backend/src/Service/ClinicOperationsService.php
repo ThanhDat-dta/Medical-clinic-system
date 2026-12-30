@@ -256,6 +256,10 @@ final class ClinicOperationsService implements ClinicOperationsGateway
                     'SELECT id FROM patients WHERE id = :id FOR UPDATE',
                     ['id' => $patientReference['patient_id']]
                 );
+                $this->assertNoActiveCheckIn(
+                    $connection,
+                    (int)$patientReference['patient_id']
+                );
                 $row = $connection->execute(
                     'SELECT * FROM appointments WHERE id = :id FOR UPDATE',
                     ['id' => $appointmentId]
@@ -524,6 +528,10 @@ final class ClinicOperationsService implements ClinicOperationsGateway
                 if (!$patientExists || !$doctor || $doctor['employment_status'] !== 'active') {
                     throw new RuntimeException('PATIENT_OR_DOCTOR_NOT_FOUND');
                 }
+                $this->assertNoActiveCheckIn(
+                    $connection,
+                    (int)$payload['patient_id']
+                );
 
                 $now = $this->now();
                 $schedule = $this->resolveScheduleInTransaction(
@@ -1276,7 +1284,10 @@ final class ClinicOperationsService implements ClinicOperationsGateway
                     q.queue_number, q.service_date, q.room_snapshot, c.source, c.appointment_id,
                     p.patient_code, p.full_name, p.date_of_birth, p.gender,
                     mr.id AS medical_record_id, mr.record_status, mr.diagnosis,
-                    mr.clinical_notes, mr.treatment_plan, mr.is_published
+                    mr.clinical_notes, mr.treatment_plan,
+                    mr.blood_pressure, mr.heart_rate, mr.spo2,
+                    mr.weight_at_visit, mr.advice_note, mr.follow_up_note,
+                    mr.is_published
              FROM encounters e
              JOIN queue_entries q ON q.id = e.queue_entry_id
              JOIN check_ins c ON c.id = e.check_in_id
@@ -1296,6 +1307,18 @@ final class ClinicOperationsService implements ClinicOperationsGateway
                 'diagnosis' => $row['diagnosis'],
                 'clinical_notes' => $row['clinical_notes'],
                 'treatment_plan' => $row['treatment_plan'],
+                'blood_pressure' => $row['blood_pressure'],
+                'heart_rate' => $row['heart_rate'] !== null
+                    ? (int)$row['heart_rate']
+                    : null,
+                'spo2' => $row['spo2'] !== null
+                    ? (int)$row['spo2']
+                    : null,
+                'weight_at_visit' => $row['weight_at_visit'] !== null
+                    ? (float)$row['weight_at_visit']
+                    : null,
+                'advice_note' => $row['advice_note'],
+                'follow_up_note' => $row['follow_up_note'],
                 'is_published' => (bool)$row['is_published'],
             ];
         }
@@ -1305,20 +1328,112 @@ final class ClinicOperationsService implements ClinicOperationsGateway
             $row['diagnosis'],
             $row['clinical_notes'],
             $row['treatment_plan'],
+            $row['blood_pressure'],
+            $row['heart_rate'],
+            $row['spo2'],
+            $row['weight_at_visit'],
+            $row['advice_note'],
+            $row['follow_up_note'],
             $row['is_published']
         );
+
+        // Load prescriptions belonging to this medical record.
+
+        if ($row['medical_record'] !== null) {
+            $row['medical_record']['prescriptions'] = [];
+
+            $prescriptions = $connection->execute(
+                'SELECT id, medical_record_id, is_official, dispensing_status, created_at
+                 FROM prescriptions
+                 WHERE medical_record_id = :record_id
+                 ORDER BY created_at, id',
+                ['record_id' => $row['medical_record']['id']]
+            )->fetchAll('assoc');
+
+            foreach ($prescriptions as &$prescription) {
+                $prescription['id'] = (int)$prescription['id'];
+                $prescription['medical_record_id'] = (int)$prescription['medical_record_id'];
+                $prescription['is_official'] = (bool)$prescription['is_official'];
+                $prescription['dispensing_status'] = (string)$prescription['dispensing_status'];
+
+                $items = $connection->execute(
+                    'SELECT
+                        pi.id,
+                        pi.prescription_id,
+                        pi.medication_id,
+                        pi.medication_name,
+                        pi.dosage,
+                        pi.frequency_per_day,
+                        pi.duration_days,
+                        pi.quantity_mode,
+                        pi.units_per_dose,
+                        pi.total_quantity,
+                        pi.instructions,
+                        m.id AS medication_relation_id,
+                        m.name AS medication_relation_name,
+                        m.generic_name AS medication_relation_generic_name
+                     FROM prescription_items pi
+                     LEFT JOIN medications m ON m.id = pi.medication_id
+                     WHERE pi.prescription_id = :prescription_id
+                     ORDER BY pi.id',
+                    ['prescription_id' => $prescription['id']]
+                )->fetchAll('assoc');
+
+                foreach ($items as &$item) {
+                    $item['id'] = (int)$item['id'];
+                    $item['prescription_id'] = (int)$item['prescription_id'];
+
+                    if ($item['medication_id'] !== null) {
+                        $item['medication_id'] = (int)$item['medication_id'];
+                    }
+
+                    if ($item['frequency_per_day'] !== null) {
+                        $item['frequency_per_day'] = (int)$item['frequency_per_day'];
+                    }
+
+                    if ($item['duration_days'] !== null) {
+                        $item['duration_days'] = (int)$item['duration_days'];
+                    }
+
+                    $item['medication'] = $item['medication_relation_id'] !== null
+                        ? [
+                            'id' => (int)$item['medication_relation_id'],
+                            'name' => $item['medication_relation_name'],
+                            'generic_name' => $item['medication_relation_generic_name'],
+                        ]
+                        : null;
+
+                    unset(
+                        $item['medication_relation_id'],
+                        $item['medication_relation_name'],
+                        $item['medication_relation_generic_name']
+                    );
+                }
+                unset($item);
+
+                $prescription['prescription_items'] = $items;
+            }
+            unset($prescription);
+
+            $row['medical_record']['prescriptions'] = $prescriptions;
+        }
+
         foreach (['id', 'queue_entry_id', 'check_in_id', 'doctor_id', 'patient_id', 'appointment_id', 'queue_number'] as $field) {
             if ($row[$field] !== null) {
                 $row[$field] = (int)$row[$field];
             }
         }
-        $row['addenda'] = $connection->execute(
-            'SELECT id, recorded_by, reason, content, created_at
-             FROM medical_record_addenda
-             WHERE medical_record_id = :record_id
-             ORDER BY created_at, id',
-            ['record_id' => $row['medical_record']['id'] ?? 0]
-        )->fetchAll('assoc');
+        $row['addenda'] = [];
+
+        if ($row['medical_record'] !== null) {
+            $row['addenda'] = $connection->execute(
+                'SELECT id, recorded_by, reason, content, created_at
+                 FROM medical_record_addenda
+                 WHERE medical_record_id = :record_id
+                 ORDER BY created_at, id',
+                ['record_id' => $row['medical_record']['id']]
+            )->fetchAll('assoc');
+        }
 
         return $row;
     }
@@ -2049,6 +2164,25 @@ final class ClinicOperationsService implements ClinicOperationsGateway
         );
         if ($updated->rowCount() !== 1) {
             throw new RuntimeException('CHECK_IN_NOT_ACTIVE');
+        }
+    }
+
+    private function assertNoActiveCheckIn(
+        Connection $connection,
+        int $patientId
+    ): void {
+        $activeCheckIn = $connection->execute(
+            "SELECT id
+            FROM check_ins
+            WHERE patient_id = :patient_id
+            AND status = 'active'
+            AND NOT legacy_imported
+            LIMIT 1",
+            ['patient_id' => $patientId]
+        )->fetch('assoc');
+
+        if ($activeCheckIn) {
+            throw new RuntimeException('PATIENT_HAS_ACTIVE_INTAKE');
         }
     }
 

@@ -5,6 +5,7 @@ namespace App\Controller\Api\Doctor;
 
 use App\Controller\AppController;
 use App\Service\AuditLogger;
+use App\Service\ScheduleTransaction;
 use App\Service\DoctorScheduleExceptionService;
 use Cake\Database\Connection;
 use Cake\Event\EventInterface;
@@ -79,7 +80,7 @@ class ScheduleController extends AppController
         $connection = $table->getConnection();
         $this->prepareTransaction($connection);
         try {
-            $created = $connection->transactional(function ($connection) use (
+            $created = ScheduleTransaction::run($connection, function ($connection) use (
                 $table,
                 $doctor,
                 $days,
@@ -170,7 +171,7 @@ class ScheduleController extends AppController
         $connection = $table->getConnection();
         $this->prepareTransaction($connection);
         try {
-            $connection->transactional(function ($connection) use ($table, $doctor, $id): void {
+            ScheduleTransaction::run($connection, function ($connection) use ($table, $doctor, $id): void {
                 $this->assertTransactionActive($connection);
                 $row = $connection->execute(
                     'SELECT doctor_id, day_of_week FROM doctor_schedules WHERE id = :id',

@@ -39,6 +39,13 @@ if (file_exists(ROOT . '/.env')) {
 }
 
 if (env('APP_ENV', 'development') === 'production') {
+    $storageProvider = strtolower(trim((string)env('STORAGE_PROVIDER', 's3')));
+
+    if ($storageProvider !== 's3') {
+        throw new RuntimeException(
+            'Production requires STORAGE_PROVIDER=s3.'
+        );
+    }
     $required = [
         'APP_FULL_BASE_URL',
         'APP_FRONTEND_URL',

@@ -475,7 +475,9 @@ function OverviewTab({
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" /> LỊCH KHÁM SẮP TỚI
               </span>
               <p className="mt-2 font-display text-xl font-semibold">
-                {nextAppointment.specialty?.name ?? "Lịch khám"}
+                {nextAppointment.doctor?.specialty?.name
+                  ?? nextAppointment.specialty?.name
+                  ?? "Lịch khám"}
               </p>
               <p className="mt-1 text-sm text-slate-300">
                 {nextAppointment.doctor?.doctor_profile?.display_name ?? "Bác sĩ"}

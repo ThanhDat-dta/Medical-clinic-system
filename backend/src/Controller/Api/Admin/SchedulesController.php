@@ -5,6 +5,7 @@ namespace App\Controller\Api\Admin;
 
 use App\Controller\AppController;
 use App\Service\AuditLogger;
+use App\Service\ScheduleTransaction;
 use App\Service\DoctorScheduleExceptionService;
 use Cake\Database\Connection;
 use Cake\Event\EventInterface;
@@ -52,6 +53,7 @@ class SchedulesController extends AppController
 
     public function add()
     {
+        $this->requireRole(['admin']);
         $data = $this->request->getData();
         $doctorId = (int)($data['doctor_id'] ?? 0);
         $days = array_values(array_unique(array_map('intval', (array)($data['days_of_week'] ?? []))));
@@ -91,7 +93,7 @@ class SchedulesController extends AppController
         $connection = $table->getConnection();
         $this->prepareTransaction($connection);
         try {
-            $created = $connection->transactional(function ($connection) use (
+            $created = ScheduleTransaction::run($connection, function ($connection) use (
                 $table,
                 $doctorId,
                 $days,
@@ -183,6 +185,7 @@ class SchedulesController extends AppController
 
     public function edit($id)
     {
+        $this->requireRole(['admin']);
         $table = $this->fetchTable('DoctorSchedules');
         $data = $this->request->getData();
         $shift = (string)($data['shift'] ?? '');
@@ -210,7 +213,7 @@ class SchedulesController extends AppController
         $connection = $table->getConnection();
         $this->prepareTransaction($connection);
         try {
-            $result = $connection->transactional(function ($connection) use (
+            $result = ScheduleTransaction::run($connection, function ($connection) use (
                 $table,
                 $id,
                 $data,
@@ -366,11 +369,12 @@ class SchedulesController extends AppController
 
     public function delete($id)
     {
+        $this->requireRole(['admin']);
         $table = $this->fetchTable('DoctorSchedules');
         $connection = $table->getConnection();
         $this->prepareTransaction($connection);
         try {
-            $connection->transactional(function ($connection) use ($table, $id): void {
+            ScheduleTransaction::run($connection, function ($connection) use ($table, $id): void {
                 $this->assertTransactionActive($connection);
                 $identity = $connection->execute(
                     'SELECT doctor_id, day_of_week FROM doctor_schedules WHERE id = :id',

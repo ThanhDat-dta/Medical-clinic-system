@@ -1,0 +1,921 @@
+import axios from "axios";
+import { useMemo, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { format, isValid, parseISO } from "date-fns";
+import { CalendarCheck, CheckCircle2, LoaderCircle, Search, Stethoscope, UserRoundPlus, X } from "lucide-react";
+import { api, postWithStableIdempotencyKey } from "../../services/api";
+import { getApiErrorMessage } from "../../utils/apiError";
+import PatientCreateDialog from "./PatientCreateDialog";
+import type { ReceptionPatient } from "./patientDtos";
+
+type LateArrivalDisposition =
+  | "accept_now"
+  | "doctor_confirmed"
+  | "defer_to_end_of_day"
+  | "move_to_queue_tail"
+  | "reschedule";
+
+interface AppointmentOption {
+  id: number;
+  scheduledAt: string;
+  status: "confirmed" | "late";
+  cancellationPending: boolean;
+  patientName: string;
+  patientCode: string;
+  patientDateOfBirth: string | null;
+  patientPhone: string | null;
+  doctorName: string;
+  specialtyName: string;
+}
+
+interface PatientOption {
+  id: number;
+  patientCode: string;
+  fullName: string;
+  dateOfBirth: string | null;
+  gender: "male" | "female" | "other" | null;
+  phone: string;
+  hasAccount: boolean;
+}
+
+interface DoctorOption {
+  id: number;
+  name: string;
+  specialtyId: number | null;
+  specialtyName: string;
+}
+
+interface QueueResult {
+  id: number;
+  doctor_id: number;
+  queue_number: number;
+  room_snapshot: string;
+  status: string;
+}
+
+interface LateArrivalAssessment {
+  band: string;
+  allowedDispositions: LateArrivalDisposition[];
+  rescheduleRecommended?: boolean;
+}
+
+interface ReceptionIntakePanelProps {
+  appointments: unknown[];
+  appointmentsLoading: boolean;
+  doctors: unknown[];
+  doctorsLoading: boolean;
+  doctorError: string | null;
+  queueUnverified: boolean;
+  onRetryDoctors: () => void;
+  onIntakeCompleted: () => Promise<boolean>;
+}
+
+const DISPOSITION_LABEL: Record<LateArrivalDisposition, string> = {
+  accept_now: "Tiáº¿p nháº­n theo ngÆ°á»¡ng Ä‘áº¿n muá»™n Ä‘áº§u tiÃªn",
+  doctor_confirmed: "BÃ¡c sÄ© phá»¥ trÃ¡ch Ä‘Ã£ xÃ¡c nháº­n",
+  defer_to_end_of_day: "HoÃ£n xá»­ lÃ½ Ä‘áº¿n cuá»‘i ngÃ y",
+  move_to_queue_tail: "Chuyá»ƒn xuá»‘ng cuá»‘i hÃ ng Ä‘á»£i",
+  reschedule: "Ghi nháº­n Ä‘á» xuáº¥t Ä‘á»•i lá»‹ch (khÃ´ng táº¡o lÆ°á»£t khÃ¡m)",
+};
+
+const LATE_DISPOSITIONS: LateArrivalDisposition[] = [
+  "accept_now",
+  "doctor_confirmed",
+  "defer_to_end_of_day",
+  "move_to_queue_tail",
+  "reschedule",
+];
+
+function isLateArrivalDisposition(value: unknown): value is LateArrivalDisposition {
+  return LATE_DISPOSITIONS.some((disposition) => disposition === value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nestedRecord(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null;
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function parseAppointment(value: unknown): AppointmentOption | null {
+  const appointment = nestedRecord(value);
+  const patient = nestedRecord(appointment?.patient);
+  const doctor = nestedRecord(appointment?.doctor);
+  const profile = nestedRecord(doctor?.doctor_profile);
+  const specialty = nestedRecord(doctor?.specialty) ?? nestedRecord(appointment?.specialty);
+  const patientProfile = nestedRecord(patient?.user);
+  const status = appointment?.status;
+
+  if (!appointment
+    || !Number.isSafeInteger(appointment.id)
+    || typeof appointment.scheduled_at !== "string"
+    || (status !== "confirmed" && status !== "late")
+    || !patient
+    || !doctor
+    || !Number.isSafeInteger(doctor.id)
+    || !text(patient.full_name)) {
+    return null;
+  }
+
+  return {
+    id: Number(appointment.id),
+    scheduledAt: appointment.scheduled_at,
+    status,
+    cancellationPending: appointment.cancellation_requested_at !== null
+      && appointment.cancellation_requested_at !== undefined,
+    patientName: text(patient.full_name),
+    patientCode: text(patient.patient_code),
+    patientDateOfBirth: typeof patient.date_of_birth === "string" && patient.date_of_birth.length >= 10
+      ? patient.date_of_birth.slice(0, 10)
+      : null,
+    patientPhone: text(patient.contact_phone) || text(patientProfile?.phone) || null,
+    doctorName: text(profile?.display_name) || `BÃ¡c sÄ© #${Number(doctor.id)}`,
+    specialtyName: text(specialty?.name),
+  };
+}
+
+function parsePatientResults(value: unknown): PatientOption[] {
+  const response = nestedRecord(value);
+  if (!Array.isArray(response?.patients)) {
+    throw new Error("API tÃ¬m kiáº¿m bá»‡nh nhÃ¢n tráº£ vá» dá»¯ liá»‡u khÃ´ng Ä‘Ãºng Ä‘á»‹nh dáº¡ng.");
+  }
+
+  return response.patients.map((item): PatientOption => {
+    const patient = nestedRecord(item);
+    const user = nestedRecord(patient?.user);
+    if (!patient
+      || !user
+      || !Number.isSafeInteger(patient.id)
+      || typeof patient.full_name !== "string"
+      || typeof patient.patient_code !== "string"
+      || (patient.date_of_birth !== null && typeof patient.date_of_birth !== "string")
+      || (patient.gender !== null && patient.gender !== "male" && patient.gender !== "female" && patient.gender !== "other")
+      || (patient.contact_phone !== null && typeof patient.contact_phone !== "string")
+      || typeof user.has_account !== "boolean"
+      || (user.phone !== null && typeof user.phone !== "string")) {
+      throw new Error("API tÃ¬m kiáº¿m bá»‡nh nhÃ¢n tráº£ vá» dá»¯ liá»‡u khÃ´ng Ä‘Ãºng Ä‘á»‹nh dáº¡ng.");
+    }
+    return {
+      id: Number(patient.id),
+      patientCode: patient.patient_code,
+      fullName: patient.full_name,
+      dateOfBirth: typeof patient.date_of_birth === "string" ? patient.date_of_birth.slice(0, 10) : null,
+      gender: patient.gender,
+      phone: text(patient.contact_phone) || text(user.phone),
+      hasAccount: user.has_account,
+    };
+  });
+}
+
+function parseDoctors(value: unknown): DoctorOption[] {
+  const response = nestedRecord(value);
+  if (!Array.isArray(response?.doctors)) {
+    throw new Error("API danh sÃ¡ch bÃ¡c sÄ© tráº£ vá» dá»¯ liá»‡u khÃ´ng Ä‘Ãºng Ä‘á»‹nh dáº¡ng.");
+  }
+
+  return response.doctors.flatMap((item): DoctorOption[] => {
+    const doctor = nestedRecord(item);
+    const profile = nestedRecord(doctor?.doctor_profile);
+    const specialty = nestedRecord(doctor?.specialty);
+    if (!doctor
+      || !Number.isSafeInteger(doctor.id)
+      || (doctor.employment_status !== undefined && doctor.employment_status !== "active")) {
+      return [];
+    }
+    return [{
+      id: Number(doctor.id),
+      name: text(profile?.display_name) || `BÃ¡c sÄ© #${Number(doctor.id)}`,
+      specialtyId: Number.isSafeInteger(doctor.primary_specialty_id)
+        ? Number(doctor.primary_specialty_id)
+        : null,
+      specialtyName: text(specialty?.name),
+    }];
+  });
+}
+
+function parseQueueResult(value: unknown): QueueResult | null {
+  const entry = nestedRecord(value);
+  if (!entry
+    || !Number.isSafeInteger(entry.id)
+    || !Number.isSafeInteger(entry.doctor_id)
+    || !Number.isSafeInteger(entry.queue_number)
+    || typeof entry.room_snapshot !== "string"
+    || typeof entry.status !== "string") {
+    return null;
+  }
+  return {
+    id: Number(entry.id),
+    doctor_id: Number(entry.doctor_id),
+    queue_number: Number(entry.queue_number),
+    room_snapshot: entry.room_snapshot,
+    status: entry.status,
+  };
+}
+
+function parseLateAssessment(value: unknown): LateArrivalAssessment | null {
+  const payload = nestedRecord(value);
+  const assessment = nestedRecord(payload?.late_arrival_assessment);
+  const allowed = assessment?.allowed_dispositions;
+  if (!assessment
+    || typeof assessment.band !== "string"
+    || !Array.isArray(allowed)
+    || !allowed.every(isLateArrivalDisposition)) {
+    return null;
+  }
+  return {
+    band: assessment.band,
+    allowedDispositions: allowed,
+  };
+}
+
+function formatAppointmentTime(value: string): string {
+  const parsed = parseISO(value);
+  return isValid(parsed) ? format(parsed, "HH:mm") : "Giá» háº¹n khÃ´ng há»£p lá»‡";
+}
+
+function formatAppointmentDate(value: string): string {
+  const parsed = parseISO(value);
+  return isValid(parsed) ? format(parsed, "dd/MM/yyyy") : "NgÃ y háº¹n khÃ´ng há»£p lá»‡";
+}
+
+function describeQueueResult(entry: QueueResult, doctor: DoctorOption | undefined): string {
+  const room = entry.room_snapshot ? ` Â· PhÃ²ng ${entry.room_snapshot}` : "";
+  const doctorName = doctor?.name ?? `BÃ¡c sÄ© #${entry.doctor_id}`;
+  return `ÄÃ£ xáº¿p lÆ°á»£t #${entry.queue_number} Â· ${doctorName}${room}.`;
+}
+
+export default function ReceptionIntakePanel({
+  appointments,
+  appointmentsLoading,
+  doctors,
+  doctorsLoading,
+  doctorError,
+  queueUnverified,
+  onRetryDoctors,
+  onIntakeCompleted,
+}: ReceptionIntakePanelProps) {
+  const queryClient = useQueryClient();
+  const [appointmentSearch, setAppointmentSearch] = useState("");
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState<number | null>(null);
+  const [lateAssessment, setLateAssessment] = useState<LateArrivalAssessment | null>(null);
+  const [lateDisposition, setLateDisposition] = useState<LateArrivalDisposition | "">("");
+  const [lateReason, setLateReason] = useState("");
+  const [appointmentError, setAppointmentError] = useState<string | null>(null);
+  const [appointmentSuccess, setAppointmentSuccess] = useState<string | null>(null);
+  const [appointmentNotice, setAppointmentNotice] = useState<string | null>(null);
+  const [appointmentIdentityConfirmed, setAppointmentIdentityConfirmed] = useState(false);
+  const [processedAppointmentIds, setProcessedAppointmentIds] = useState<number[]>([]);
+  const [rescheduleRecommendedAppointmentIds, setRescheduleRecommendedAppointmentIds] = useState<number[]>([]);
+  const [walkInSearch, setWalkInSearch] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<PatientOption | null>(null);
+  const [walkInIdentityConfirmed, setWalkInIdentityConfirmed] = useState(false);
+  const [specialtyId, setSpecialtyId] = useState("");
+  const [doctorId, setDoctorId] = useState("");
+  const [walkInError, setWalkInError] = useState<string | null>(null);
+  const [walkInSuccess, setWalkInSuccess] = useState<string | null>(null);
+  const [createPatientOpen, setCreatePatientOpen] = useState(false);
+
+  const appointmentOptions = useMemo(
+    () => appointments.map(parseAppointment).filter((item): item is AppointmentOption => item !== null),
+    [appointments]
+  );
+  const availableAppointments = appointmentOptions.filter((appointment) => {
+    if (appointment.cancellationPending || processedAppointmentIds.includes(appointment.id)) return false;
+    const search = appointmentSearch.trim().toLocaleLowerCase();
+    return !search || [
+      appointment.patientName,
+      appointment.patientCode,
+      appointment.doctorName,
+      appointment.specialtyName,
+    ].some((value) => value.toLocaleLowerCase().includes(search));
+  });
+  const doctorOptions = useMemo(() => parseDoctors({ doctors }), [doctors]);
+  const specialties = useMemo(() => {
+    const unique = new Map<number, string>();
+    doctorOptions.forEach((doctor) => {
+      if (doctor.specialtyId !== null && doctor.specialtyName) {
+        unique.set(doctor.specialtyId, doctor.specialtyName);
+      }
+    });
+    return Array.from(unique, ([id, name]) => ({ id, name }))
+      .sort((left, right) => left.name.localeCompare(right.name, "vi"));
+  }, [doctorOptions]);
+  const filteredDoctors = doctorOptions.filter((doctor) =>
+    !specialtyId || doctor.specialtyId === Number(specialtyId));
+  const selectedAppointment = appointmentOptions.find(({ id }) => id === selectedAppointmentId) ?? null;
+  const patientSearchQuery = useQuery({
+    queryKey: ["reception", "walk-in-patient-search", walkInSearch.trim()],
+    queryFn: async () => {
+      const { data } = await api.post<unknown>("/admin/patients/search", {
+        query: walkInSearch.trim(),
+        page: 1,
+        limit: 25,
+      });
+      return parsePatientResults(data);
+    },
+    enabled: !selectedPatient && walkInSearch.trim().length >= 2,
+    retry: false,
+  });
+
+  const checkInMutation = useMutation({
+    mutationFn: async (appointmentId: number) => {
+      const body: {
+        appointment_id: number;
+        late_arrival_disposition?: LateArrivalDisposition;
+        late_arrival_reason?: string;
+      } = { appointment_id: appointmentId };
+      if (lateAssessment && lateDisposition) {
+        body.late_arrival_disposition = lateDisposition;
+        body.late_arrival_reason = lateReason.trim();
+      }
+      return postWithStableIdempotencyKey<unknown>(
+        "/admin/operations/check-ins",
+        body,
+        `reception-check-in-${appointmentId}`
+      );
+    },
+    retry: false,
+    onSuccess: async ({ data, status }, appointmentId) => {
+      const response = nestedRecord(data);
+      if (
+        status === 202
+        && response?.status === "deferred_recorded"
+        && response.disposition === "defer_to_end_of_day"
+        && response.appointment_status_unchanged === true
+        && response.check_in_created === false
+        && response.queue_entry_created === false
+      ) {
+        setLateDisposition("");
+        setLateReason("");
+        setAppointmentNotice(
+          "ÄÃ£ ghi nháº­n hoÃ£n xá»­ lÃ½ Ä‘áº¿n cuá»‘i ngÃ y. Lá»‹ch háº¹n váº«n giá»¯ nguyÃªn tráº¡ng thÃ¡i; chÆ°a táº¡o check-in vÃ  chÆ°a cáº¥p sá»‘ queue. Cuá»‘i ngÃ y, lá»… tÃ¢n sáº½ chá»§ Ä‘á»™ng kiá»ƒm tra kháº£ nÄƒng tiáº¿p nháº­n hoáº·c Ä‘á»•i lá»‹ch."
+        );
+        setAppointmentSuccess(null);
+        setAppointmentError(null);
+        return;
+      }
+      if (status === 202
+        && response?.status === "recommendation_recorded"
+        && response.appointment_status_unchanged === true) {
+        setRescheduleRecommendedAppointmentIds((current) => current.includes(appointmentId)
+          ? current
+          : [...current, appointmentId]);
+        setLateAssessment((current) => current
+          ? { ...current, rescheduleRecommended: true }
+          : current);
+        setLateDisposition("");
+        setAppointmentNotice("ÄÃ£ ghi nháº­n Ä‘á» xuáº¥t Ä‘á»•i lá»‹ch. ÄÃ¢y chÆ°a pháº£i check-in: lá»‹ch váº«n chÆ°a Ä‘á»•i tráº¡ng thÃ¡i vÃ  chÆ°a cÃ³ sá»‘ queue. Lá»‹ch háº¹n váº«n Ä‘Æ°á»£c giá»¯ Ä‘á»ƒ chá»n má»™t phÆ°Æ¡ng Ã¡n tiáº¿p nháº­n cuá»‘i cÃ¹ng náº¿u bá»‡nh nhÃ¢n tiáº¿p tá»¥c khÃ¡m.");
+        setAppointmentSuccess(null);
+        return;
+      }
+
+      const entry = status === 200 || status === 201
+        ? parseQueueResult(response?.queue_entry)
+        : null;
+      if (!entry) {
+        setAppointmentError("MÃ¡y chá»§ Ä‘Ã£ pháº£n há»“i nhÆ°ng káº¿t quáº£ check-in khÃ´ng Ä‘Ãºng Ä‘á»‹nh dáº¡ng. HÃ£y táº£i láº¡i hÃ ng Ä‘á»£i Ä‘á»ƒ xÃ¡c minh trÆ°á»›c khi gá»­i láº¡i.");
+        await queryClient.invalidateQueries({ queryKey: ["reception", "dashboard"] });
+        return;
+      }
+      const doctor = doctorOptions.find(({ id }) => id === entry.doctor_id);
+      setAppointmentSuccess(`${status === 200 ? "LÆ°á»£t Ä‘Ã£ Ä‘Æ°á»£c tiáº¿p nháº­n trÆ°á»›c Ä‘Ã³. " : ""}${describeQueueResult(entry, doctor)}`);
+      setProcessedAppointmentIds((current) => current.includes(appointmentId)
+        ? current
+        : [...current, appointmentId]);
+      setSelectedAppointmentId(null);
+      setLateAssessment(null);
+      setLateDisposition("");
+      setLateReason("");
+      setAppointmentNotice(null);
+      setAppointmentError(null);
+      if (!await onIntakeCompleted()) {
+        setAppointmentSuccess((current) => `${current ?? ""} ChÆ°a táº£i láº¡i Ä‘Æ°á»£c hÃ ng Ä‘á»£i; hÃ£y lÃ m má»›i Ä‘á»ƒ xÃ¡c minh.`);
+      }
+    },
+    onError: async (error: unknown, appointmentId) => {
+      const assessment = axios.isAxiosError(error)
+        ? parseLateAssessment(error.response?.data)
+        : null;
+      if (assessment) {
+        setLateAssessment({
+          ...assessment,
+          rescheduleRecommended: rescheduleRecommendedAppointmentIds.includes(appointmentId),
+        });
+        setLateDisposition("");
+        setLateReason("");
+        setAppointmentError(null);
+        return;
+      }
+      setAppointmentError(getApiErrorMessage(error, "KhÃ´ng thá»ƒ check-in lá»‹ch háº¹n. HÃ£y táº£i láº¡i lá»‹ch vÃ  thá»­ láº¡i."));
+      if (axios.isAxiosError(error)
+        && (error.response?.status === 409 || !error.response || error.response.status >= 500)) {
+        if (!await onIntakeCompleted()) {
+          setAppointmentError((current) => `${current ?? ""} ChÆ°a xÃ¡c minh Ä‘Æ°á»£c hÃ ng Ä‘á»£i má»›i; thao tÃ¡c tiáº¿p nháº­n tiáº¿p tá»¥c bá»‹ khÃ³a.`);
+        }
+      }
+    },
+  });
+
+  const walkInMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedPatient || !doctorId) {
+        throw new Error("HÃ£y chá»n bá»‡nh nhÃ¢n vÃ  bÃ¡c sÄ© trÆ°á»›c khi xÃ¡c nháº­n.");
+      }
+      return postWithStableIdempotencyKey<unknown>(
+        "/admin/operations/walk-ins",
+        { patient_id: selectedPatient.id, doctor_id: Number(doctorId) },
+        `reception-walk-in-${selectedPatient.id}`
+      );
+    },
+    retry: false,
+    onSuccess: async ({ data, status }) => {
+      const response = nestedRecord(data);
+      const entry = status === 200 || status === 201
+        ? parseQueueResult(response?.queue_entry)
+        : null;
+      if (!entry) {
+        setWalkInError("MÃ¡y chá»§ Ä‘Ã£ pháº£n há»“i nhÆ°ng káº¿t quáº£ tiáº¿p nháº­n khÃ´ng Ä‘Ãºng Ä‘á»‹nh dáº¡ng. HÃ£y táº£i láº¡i hÃ ng Ä‘á»£i Ä‘á»ƒ xÃ¡c minh trÆ°á»›c khi gá»­i láº¡i.");
+        await queryClient.invalidateQueries({ queryKey: ["reception", "dashboard"] });
+        return;
+      }
+      const selectedDoctor = doctorOptions.find(({ id }) => id === entry.doctor_id);
+      setWalkInSuccess(`${selectedPatient?.fullName ?? "Bá»‡nh nhÃ¢n"}: ${status === 200 ? "LÆ°á»£t Ä‘Ã£ Ä‘Æ°á»£c tiáº¿p nháº­n trÆ°á»›c Ä‘Ã³. " : ""}${describeQueueResult(entry, selectedDoctor)}`);
+      setWalkInError(null);
+      setSelectedPatient(null);
+      setWalkInSearch("");
+      setDoctorId("");
+      if (!await onIntakeCompleted()) {
+        setWalkInSuccess((current) => `${current ?? ""} ChÆ°a táº£i láº¡i Ä‘Æ°á»£c hÃ ng Ä‘á»£i; hÃ£y lÃ m má»›i Ä‘á»ƒ xÃ¡c minh.`);
+      }
+    },
+    onError: async (error: unknown) => {
+      setWalkInError(getApiErrorMessage(error, "KhÃ´ng thá»ƒ táº¡o lÆ°á»£t walk-in. HÃ£y kiá»ƒm tra tráº¡ng thÃ¡i hÃ ng Ä‘á»£i trÆ°á»›c khi thá»­ láº¡i."));
+      if (axios.isAxiosError(error)
+        && (error.response?.status === 409 || !error.response || error.response.status >= 500)) {
+        if (!await onIntakeCompleted()) {
+          setWalkInError((current) => `${current ?? ""} ChÆ°a xÃ¡c minh Ä‘Æ°á»£c hÃ ng Ä‘á»£i má»›i; thao tÃ¡c tiáº¿p nháº­n tiáº¿p tá»¥c bá»‹ khÃ³a.`);
+        }
+      }
+    },
+  });
+
+  function chooseAppointment(appointment: AppointmentOption) {
+    setSelectedAppointmentId(appointment.id);
+    setLateAssessment(null);
+    setLateDisposition("");
+    setLateReason("");
+    setAppointmentIdentityConfirmed(false);
+    setAppointmentError(null);
+    setAppointmentSuccess(null);
+    setAppointmentNotice(null);
+  }
+
+  function submitCheckIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (selectedAppointmentId === null) return;
+    if (!appointmentIdentityConfirmed) {
+      setAppointmentError("Cáº§n xÃ¡c nháº­n Ä‘Ã£ Ä‘á»‘i chiáº¿u há» tÃªn, ngÃ y sinh vÃ  mÃ£ há»“ sÆ¡ bá»‡nh nhÃ¢n.");
+      return;
+    }
+    if (lateAssessment
+      && (!lateDisposition
+        || !lateReason.trim()
+        || lateReason.trim().length > 500
+        || !lateAssessment.allowedDispositions.includes(lateDisposition))) {
+      setAppointmentError("Chá»n phÆ°Æ¡ng Ã¡n Ä‘áº¿n muá»™n Ä‘Æ°á»£c há»‡ thá»‘ng cho phÃ©p vÃ  nháº­p lÃ½ do khÃ´ng quÃ¡ 500 kÃ½ tá»±.");
+      return;
+    }
+    setAppointmentError(null);
+    checkInMutation.mutate(selectedAppointmentId);
+  }
+
+  function submitWalkIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWalkInError(null);
+    walkInMutation.mutate();
+  }
+
+  function handleCreatedPatient(patient: ReceptionPatient) {
+    setSelectedPatient({
+      id: patient.id,
+      patientCode: patient.patient_code,
+      fullName: patient.full_name,
+      dateOfBirth: patient.date_of_birth,
+      gender: patient.gender,
+      phone: patient.contact_phone ?? patient.user.phone ?? "",
+      hasAccount: patient.user.has_account,
+    });
+    setWalkInIdentityConfirmed(false);
+    setWalkInSearch("");
+    setCreatePatientOpen(false);
+    setWalkInError(null);
+    void queryClient.invalidateQueries({ queryKey: ["reception", "walk-in-patient-search"] });
+  }
+
+  return (
+    <>
+      <section className="grid gap-4 xl:grid-cols-2" aria-label="Tiáº¿p nháº­n bá»‡nh nhÃ¢n">
+        {queueUnverified && (
+          <p className="xl:col-span-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">
+            HÃ ng Ä‘á»£i Ä‘ang hiá»ƒn thá»‹ dá»¯ liá»‡u gáº§n nháº¥t nhÆ°ng chÆ°a xÃ¡c minh Ä‘Æ°á»£c láº§n lÃ m má»›i. HÃ£y táº£i láº¡i Dashboard trÆ°á»›c khi tiáº¿p nháº­n thÃªm lÆ°á»£t.
+          </p>
+        )}
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 sm:p-6">
+          <div className="flex items-start gap-3">
+            <CalendarCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+            <div>
+              <h2 className="font-semibold text-gray-900">Check-in lá»‹ch háº¹n</h2>
+              <p className="mt-1 text-sm text-gray-500">Chá»‰ hiá»ƒn thá»‹ lá»‹ch hÃ´m nay cÃ²n Ä‘á»§ Ä‘iá»u kiá»‡n tiáº¿p nháº­n.</p>
+            </div>
+          </div>
+          <label className="mt-4 block text-sm font-medium text-gray-700">
+            TÃ¬m theo bá»‡nh nhÃ¢n, mÃ£ há»“ sÆ¡ hoáº·c bÃ¡c sÄ©
+            <span className="relative mt-1 block">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" aria-hidden="true" />
+              <input
+                value={appointmentSearch}
+                onChange={(event) => setAppointmentSearch(event.target.value)}
+                disabled={checkInMutation.isPending || queueUnverified}
+                className="w-full rounded-lg border border-gray-200 py-2 pl-9 pr-3 text-sm"
+                placeholder="Nháº­p tá»« khÃ³a"
+              />
+            </span>
+          </label>
+
+          {appointmentsLoading ? (
+            <p className="mt-4 inline-flex items-center gap-2 text-sm text-gray-500" role="status">
+              <LoaderCircle className="h-4 w-4 animate-spin" /> Äang táº£i lá»‹ch háº¹n...
+            </p>
+          ) : appointmentOptions.length === 0 ? (
+            <p className="mt-4 rounded-lg bg-gray-50 px-3 py-4 text-sm text-gray-500">KhÃ´ng cÃ³ lá»‹ch háº¹n trong ngÃ y.</p>
+          ) : availableAppointments.length === 0 ? (
+            <p className="mt-4 rounded-lg bg-gray-50 px-3 py-4 text-sm text-gray-500">KhÃ´ng tÃ¬m tháº¥y lá»‹ch háº¹n Ä‘á»§ Ä‘iá»u kiá»‡n.</p>
+          ) : (
+            <ul className="mt-4 max-h-64 space-y-2 overflow-y-auto" aria-label="Lá»‹ch háº¹n cÃ³ thá»ƒ check-in">
+              {availableAppointments.map((appointment) => (
+                <li key={appointment.id}>
+                  <button
+                    type="button"
+                    onClick={() => chooseAppointment(appointment)}
+                    disabled={checkInMutation.isPending || queueUnverified}
+                    aria-pressed={selectedAppointmentId === appointment.id}
+                    className={`w-full rounded-xl border p-3 text-left transition ${
+                      selectedAppointmentId === appointment.id
+                        ? "border-primary bg-primary/5"
+                        : "border-gray-100 hover:border-gray-300"
+                    }`}
+                  >
+                    <span className="flex flex-wrap items-start justify-between gap-2">
+                      <span>
+                        <span className="block font-medium text-gray-900">{appointment.patientName}</span>
+                        <span className="mt-1 block text-xs text-gray-500">
+                          {appointment.patientCode || `Lá»‹ch háº¹n #${appointment.id}`} Â· {formatAppointmentDate(appointment.scheduledAt)} {formatAppointmentTime(appointment.scheduledAt)}
+                        </span>
+                        <span className="mt-1 block text-xs text-gray-500">
+                          {appointment.doctorName}{appointment.specialtyName ? ` Â· ${appointment.specialtyName}` : ""}
+                        </span>
+                      </span>
+                      <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
+                        {appointment.status === "late" ? "Äáº¿n muá»™n" : "ÄÃ£ xÃ¡c nháº­n"}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {selectedAppointment && (
+            <form onSubmit={submitCheckIn} className="mt-4 space-y-3 rounded-xl border border-primary/20 bg-primary/5 p-4">
+              <div>
+                <p className="font-medium text-gray-900">XÃ¡c nháº­n bá»‡nh nhÃ¢n Ä‘Ã£ Ä‘áº¿n</p>
+                <p className="mt-1 text-sm text-gray-600">
+                  {selectedAppointment.patientName} Â· {formatAppointmentDate(selectedAppointment.scheduledAt)} {formatAppointmentTime(selectedAppointment.scheduledAt)}
+                </p>
+                <p className="text-sm text-gray-600">
+                  {selectedAppointment.doctorName}{selectedAppointment.specialtyName ? ` Â· ${selectedAppointment.specialtyName}` : ""}
+                </p>
+                <dl className="mt-2 grid gap-1 text-sm text-gray-600">
+                  <div className="flex gap-2"><dt>NgÃ y sinh:</dt><dd>{selectedAppointment.patientDateOfBirth ?? "ChÆ°a cÃ³ dá»¯ liá»‡u"}</dd></div>
+                  <div className="flex gap-2"><dt>MÃ£ há»“ sÆ¡:</dt><dd>{selectedAppointment.patientCode || "ChÆ°a cÃ³ dá»¯ liá»‡u"}</dd></div>
+                  {selectedAppointment.patientPhone && (
+                    <div className="flex gap-2"><dt>Äiá»‡n thoáº¡i:</dt><dd>{selectedAppointment.patientPhone}</dd></div>
+                  )}
+                </dl>
+              </div>
+              <label className="flex items-start gap-2 text-sm text-gray-800">
+                <input
+                  type="checkbox"
+                  checked={appointmentIdentityConfirmed}
+                  onChange={(event) => setAppointmentIdentityConfirmed(event.target.checked)}
+                  disabled={!selectedAppointment.patientDateOfBirth || !selectedAppointment.patientCode}
+                  className="mt-0.5"
+                />
+                TÃ´i Ä‘Ã£ Ä‘á»‘i chiáº¿u há» tÃªn Ä‘áº§y Ä‘á»§, ngÃ y sinh vÃ  mÃ£ há»“ sÆ¡ vá»›i bá»‡nh nhÃ¢n.
+              </label>
+              {(!selectedAppointment.patientDateOfBirth || !selectedAppointment.patientCode) && (
+                <p className="text-sm text-amber-800" role="status">
+                  Lá»‹ch háº¹n thiáº¿u ngÃ y sinh hoáº·c mÃ£ há»“ sÆ¡ Ä‘á»ƒ xÃ¡c minh. HÃ£y tra cá»©u há»“ sÆ¡ bá»‡nh nhÃ¢n trÆ°á»›c khi check-in.
+                </p>
+              )}
+              {lateAssessment && (
+                <div className="space-y-3 rounded-lg bg-white p-3">
+                  <p className="text-sm text-amber-800">
+                    Há»‡ thá»‘ng yÃªu cáº§u chá»n phÆ°Æ¡ng Ã¡n Ä‘áº¿n muá»™n ({lateAssessment.band}). LÃ½ do báº¯t buá»™c; phÆ°Æ¡ng Ã¡n cáº§n xÃ¡c nháº­n cá»§a bÃ¡c sÄ© sáº½ chá»‰ thÃ nh cÃ´ng khi xÃ¡c nháº­n Ä‘Ã³ Ä‘Ã£ cÃ³.
+                  </p>
+                  <label className="block text-sm font-medium text-gray-700">
+                    PhÆ°Æ¡ng Ã¡n
+                    <select
+                      required
+                      value={lateDisposition}
+                      onChange={(event) => setLateDisposition(
+                        isLateArrivalDisposition(event.target.value) ? event.target.value : ""
+                      )}
+                      className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
+                    >
+                      <option value="">Chá»n phÆ°Æ¡ng Ã¡n Ä‘Æ°á»£c phÃ©p</option>
+                      {lateAssessment.allowedDispositions
+                        .filter((disposition) => !(
+                          lateAssessment.rescheduleRecommended && disposition === "reschedule"
+                        ))
+                        .map((disposition) => (
+                          <option key={disposition} value={disposition}>{DISPOSITION_LABEL[disposition]}</option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="block text-sm font-medium text-gray-700">
+                    LÃ½ do
+                    <textarea
+                      required
+                      maxLength={500}
+                      rows={2}
+                      value={lateReason}
+                      onChange={(event) => setLateReason(event.target.value)}
+                      className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
+                    />
+                    <span className="mt-1 block text-xs font-normal text-gray-500">{lateReason.length}/500 kÃ½ tá»±</span>
+                  </label>
+                </div>
+              )}
+              {appointmentError && <p className="text-sm text-danger" role="alert">{appointmentError}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!checkInMutation.isPending) {
+                      setSelectedAppointmentId(null);
+                      setLateAssessment(null);
+                      setAppointmentError(null);
+                    }
+                  }}
+                  disabled={checkInMutation.isPending}
+                  className="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 disabled:opacity-50"
+                >
+                  Há»§y
+                </button>
+                <button
+                  type="submit"
+                  disabled={checkInMutation.isPending || queueUnverified || !appointmentIdentityConfirmed
+                    || (lateAssessment !== null && (
+                      !lateDisposition
+                      || !lateReason.trim()
+                      || lateReason.trim().length > 500
+                    ))}
+                  className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {checkInMutation.isPending
+                    ? <LoaderCircle className="h-4 w-4 animate-spin" />
+                    : <CheckCircle2 className="h-4 w-4" />}
+                  XÃ¡c nháº­n Ä‘Ã£ Ä‘áº¿n
+                </button>
+              </div>
+            </form>
+          )}
+          {appointmentSuccess && (
+            <p className="mt-4 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800" role="status">{appointmentSuccess}</p>
+          )}
+          {appointmentNotice && (
+            <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">{appointmentNotice}</p>
+          )}
+          {!selectedAppointment && appointmentError && (
+            <p className="mt-4 text-sm text-danger" role="alert">{appointmentError}</p>
+          )}
+        </div>
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 sm:p-6">
+          <div className="flex items-start gap-3">
+            <Stethoscope className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+            <div>
+              <h2 className="font-semibold text-gray-900">ÄÄƒng kÃ½ bá»‡nh nhÃ¢n walk-in</h2>
+              <p className="mt-1 text-sm text-gray-500">TÃ¬m Ä‘Ãºng há»“ sÆ¡ trÆ°á»›c; há»“ sÆ¡ má»›i pháº£i qua quy trÃ¬nh rÃ  soÃ¡t danh tÃ­nh hiá»‡n cÃ³.</p>
+            </div>
+          </div>
+          {selectedPatient ? (
+            <div className="mt-4 flex items-start justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 p-3">
+              <div>
+                <p className="font-medium text-gray-900">{selectedPatient.fullName}</p>
+                <dl className="mt-2 grid gap-1 text-xs text-gray-600">
+                  <div className="flex gap-2"><dt>MÃ£ há»“ sÆ¡:</dt><dd>{selectedPatient.patientCode || "ChÆ°a cÃ³"}</dd></div>
+                  <div className="flex gap-2"><dt>NgÃ y sinh:</dt><dd>{selectedPatient.dateOfBirth ?? "ChÆ°a khai bÃ¡o"}</dd></div>
+                  <div className="flex gap-2"><dt>Äiá»‡n thoáº¡i:</dt><dd>{selectedPatient.phone || "ChÆ°a khai bÃ¡o"}</dd></div>
+                  <div className="flex gap-2"><dt>TÃ i khoáº£n:</dt><dd>{selectedPatient.hasAccount ? "CÃ³ tÃ i khoáº£n Ä‘Äƒng nháº­p" : "ChÆ°a cÃ³ tÃ i khoáº£n Ä‘Äƒng nháº­p"}</dd></div>
+                </dl>
+                <label className="mt-3 flex items-start gap-2 text-sm text-gray-800">
+                  <input
+                    type="checkbox"
+                    checked={walkInIdentityConfirmed}
+                    onChange={(event) => setWalkInIdentityConfirmed(event.target.checked)}
+                    disabled={!selectedPatient.dateOfBirth || !selectedPatient.patientCode}
+                    className="mt-0.5"
+                  />
+                  TÃ´i Ä‘Ã£ Ä‘á»‘i chiáº¿u há» tÃªn Ä‘áº§y Ä‘á»§, ngÃ y sinh vÃ  mÃ£ há»“ sÆ¡ vá»›i bá»‡nh nhÃ¢n.
+                </label>
+                {(!selectedPatient.dateOfBirth || !selectedPatient.patientCode) && (
+                  <p className="mt-2 text-xs text-amber-800" role="status">
+                    Há»“ sÆ¡ thiáº¿u ngÃ y sinh hoáº·c mÃ£ há»“ sÆ¡ Ä‘á»ƒ xÃ¡c minh; khÃ´ng thá»ƒ tiáº¿p nháº­n walk-in.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPatient(null);
+                  setWalkInIdentityConfirmed(false);
+                  setWalkInSuccess(null);
+                  setWalkInError(null);
+                }}
+                disabled={walkInMutation.isPending}
+                aria-label="Chá»n bá»‡nh nhÃ¢n khÃ¡c"
+                className="rounded p-1 text-gray-500 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <label className="mt-4 block text-sm font-medium text-gray-700">
+                TÃ¬m bá»‡nh nhÃ¢n theo tÃªn, mÃ£ há»“ sÆ¡, ngÃ y sinh hoáº·c thÃ´ng tin liÃªn há»‡
+                <span className="relative mt-1 block">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" aria-hidden="true" />
+                  <input
+                    value={walkInSearch}
+                    onChange={(event) => {
+                      setWalkInSearch(event.target.value);
+                      setWalkInError(null);
+                      setWalkInSuccess(null);
+                    }}
+                    disabled={walkInMutation.isPending}
+                    className="w-full rounded-lg border border-gray-200 py-2 pl-9 pr-3 text-sm"
+                    placeholder="Nháº­p Ã­t nháº¥t 2 kÃ½ tá»±"
+                  />
+                </span>
+              </label>
+              {walkInSearch.trim().length > 0 && walkInSearch.trim().length < 2 && (
+                <p className="mt-2 text-xs text-gray-500">Nháº­p thÃªm Ä‘á»ƒ tÃ¬m kiáº¿m.</p>
+              )}
+              {patientSearchQuery.isFetching && (
+                <p className="mt-3 inline-flex items-center gap-2 text-sm text-gray-500" role="status">
+                  <LoaderCircle className="h-4 w-4 animate-spin" /> Äang tÃ¬m bá»‡nh nhÃ¢n...
+                </p>
+              )}
+              {patientSearchQuery.isError && (
+                <div className="mt-3" role="alert">
+                  <p className="text-sm text-danger">
+                    {getApiErrorMessage(patientSearchQuery.error, "KhÃ´ng thá»ƒ tÃ¬m bá»‡nh nhÃ¢n. HÃ£y thá»­ láº¡i.")}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void patientSearchQuery.refetch()}
+                    className="mt-1 text-sm font-medium text-primary underline"
+                  >
+                    Thá»­ tÃ¬m láº¡i
+                  </button>
+                </div>
+              )}
+              {!patientSearchQuery.isFetching && patientSearchQuery.isSuccess && patientSearchQuery.data.length === 0 && (
+                <p className="mt-3 text-sm text-gray-500">KhÃ´ng tÃ¬m tháº¥y há»“ sÆ¡ phÃ¹ há»£p. KhÃ´ng tá»± Ä‘á»™ng gá»™p há»“ sÆ¡ trÃ¹ng.</p>
+              )}
+              {patientSearchQuery.isSuccess && !patientSearchQuery.isFetching && patientSearchQuery.data.length > 0 && (
+                <ul className="mt-3 max-h-48 space-y-2 overflow-y-auto" aria-label="Káº¿t quáº£ tÃ¬m bá»‡nh nhÃ¢n">
+                  {patientSearchQuery.data.map((patient) => (
+                    <li key={patient.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPatient(patient);
+                          setWalkInIdentityConfirmed(false);
+                          setWalkInError(null);
+                          setWalkInSuccess(null);
+                        }}
+                        disabled={walkInMutation.isPending}
+                        className="w-full rounded-lg border border-gray-100 p-3 text-left hover:border-gray-300"
+                      >
+                        <span className="block font-medium text-gray-900">{patient.fullName}</span>
+                        <span className="mt-1 block text-xs text-gray-500">
+                          MÃ£ há»“ sÆ¡: {patient.patientCode || "chÆ°a cÃ³"} Â· NgÃ y sinh: {patient.dateOfBirth ?? "chÆ°a khai bÃ¡o"}
+                        </span>
+                        <span className="mt-1 block text-xs text-gray-500">
+                          {patient.gender ? `Giá»›i tÃ­nh: ${patient.gender}` : "ChÆ°a khai bÃ¡o giá»›i tÃ­nh"} Â· {patient.phone || "ChÆ°a khai bÃ¡o Ä‘iá»‡n thoáº¡i"}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <button
+                type="button"
+                onClick={() => setCreatePatientOpen(true)}
+                disabled={walkInMutation.isPending || queueUnverified}
+                className="mt-3 inline-flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                <UserRoundPlus className="h-4 w-4" />
+                RÃ  soÃ¡t vÃ  táº¡o há»“ sÆ¡ má»›i
+              </button>
+            </>
+          )}
+
+          <form onSubmit={submitWalkIn} className="mt-4 space-y-3 border-t border-gray-100 pt-4">
+            {doctorsLoading && (
+              <p className="inline-flex items-center gap-2 text-sm text-gray-500" role="status">
+                <LoaderCircle className="h-4 w-4 animate-spin" /> Äang táº£i danh sÃ¡ch bÃ¡c sÄ©...
+              </p>
+            )}
+            {doctorError && (
+              <div role="alert">
+                <p className="text-sm text-danger">{doctorError}</p>
+                <button
+                  type="button"
+                  onClick={onRetryDoctors}
+                  className="mt-1 text-sm font-medium text-primary underline"
+                >
+                  Táº£i láº¡i danh sÃ¡ch bÃ¡c sÄ©
+                </button>
+              </div>
+            )}
+            <label className="block text-sm font-medium text-gray-700">
+              ChuyÃªn khoa
+              <select
+                value={specialtyId}
+                onChange={(event) => {
+                  setSpecialtyId(event.target.value);
+                  setDoctorId("");
+                }}
+                disabled={!specialties.length || walkInMutation.isPending || doctorsLoading || doctorError !== null || queueUnverified}
+                className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
+              >
+                <option value="">{specialties.length ? "Táº¥t cáº£ chuyÃªn khoa" : "ChÆ°a cÃ³ chuyÃªn khoa kháº£ dá»¥ng"}</option>
+                {specialties.map((specialty) => (
+                  <option key={specialty.id} value={specialty.id}>{specialty.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm font-medium text-gray-700">
+              BÃ¡c sÄ©
+              <select
+                required
+                value={doctorId}
+                onChange={(event) => setDoctorId(event.target.value)}
+                disabled={!filteredDoctors.length || walkInMutation.isPending || doctorsLoading || doctorError !== null || queueUnverified}
+                className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
+              >
+                <option value="">Chá»n bÃ¡c sÄ©</option>
+                {filteredDoctors.map((doctor) => (
+                  <option key={doctor.id} value={doctor.id}>
+                    {doctor.name}{doctor.specialtyName ? ` Â· ${doctor.specialtyName}` : ""}
+                  </option>
+                ))}
+              </select>
+              {!doctorsLoading && !doctorError && doctorOptions.length === 0 && (
+                <span className="mt-1 block text-xs text-amber-700">KhÃ´ng táº£i Ä‘Æ°á»£c bÃ¡c sÄ© kháº£ dá»¥ng. HÃ£y thá»­ lÃ m má»›i trang.</span>
+              )}
+            </label>
+            {walkInError && <p className="text-sm text-danger" role="alert">{walkInError}</p>}
+            <button
+              type="submit"
+              disabled={!selectedPatient || !walkInIdentityConfirmed || !doctorId || walkInMutation.isPending || queueUnverified}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {walkInMutation.isPending && <LoaderCircle className="h-4 w-4 animate-spin" />}
+              XÃ¡c nháº­n tiáº¿p nháº­n walk-in
+            </button>
+          </form>
+          {walkInSuccess && (
+            <p className="mt-4 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800" role="status">{walkInSuccess}</p>
+          )}
+        </div>
+      </section>
+
+      {createPatientOpen && (
+        <PatientCreateDialog
+          onClose={() => setCreatePatientOpen(false)}
+          onCreated={handleCreatedPatient}
+        />
+      )}
+    </>
+  );
+}

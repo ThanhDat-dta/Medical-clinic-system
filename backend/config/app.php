@@ -166,6 +166,8 @@ return [
     'Storage' => [
         'provider' => env('STORAGE_PROVIDER', 's3'),
         'endpoint' => env('STORAGE_ENDPOINT', ''),
+        'publicEndpoint' => env('STORAGE_PUBLIC_ENDPOINT', ''),
+        'localRoot' => env('STORAGE_LOCAL_ROOT', '/var/www/private-files'),
         'region' => env('STORAGE_REGION', 'ap-southeast-1'),
         'bucket' => env('STORAGE_BUCKET', 'clinic-medical-files'),
         'accessKey' => env('STORAGE_ACCESS_KEY', ''),

@@ -174,6 +174,12 @@ class AppController extends Controller
             ClinicTransactionOutcomeException::ROLLBACK_UNKNOWN =>
                 'Chưa thể xác định giao dịch đã được hủy hay chưa. Hãy xác minh trạng thái yêu cầu trước khi tiếp tục.',
 
+            ClinicTransactionOutcomeException::CONNECTION_UNUSABLE =>
+                'Không thể xác nhận trạng thái kết nối hoặc giao dịch. Hãy đối soát trạng thái trước khi tiếp tục.',
+
+            ClinicTransactionOutcomeException::EXECUTION_UNKNOWN =>
+                'Không thể xác định kết quả thực thi giao dịch. Hãy đối soát trạng thái trước khi tiếp tục.',
+
             default =>
                 'Không thể xác định kết quả giao dịch.',
         };

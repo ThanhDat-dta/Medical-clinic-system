@@ -253,6 +253,54 @@ final class ClinicalAccessBoundaryTest extends TestCase
         self::assertSame([], $controller->viewBuilder()->getVar('prescriptions'));
     }
 
+    public function testPatientCanPassMedicalRecordsBeforeFilterWithoutDoctorLookup(): void
+    {
+        $key = bin2hex(random_bytes(32));
+        Configure::write('Jwt.secret', $key);
+
+        $token = JWT::encode([
+            'sub' => 7,
+            'role' => 'patient',
+            'iat' => time(),
+            'exp' => time() + 300,
+        ], $key, 'HS256');
+
+        $request = (new ServerRequest([
+            'params' => ['action' => 'index'],
+        ]))->withHeader('Authorization', 'Bearer ' . $token);
+
+        $userQuery = $this->createStub(SelectQuery::class);
+        $userQuery->method('select')->willReturnSelf();
+        $userQuery->method('where')->willReturnSelf();
+        $userQuery->method('first')->willReturn(
+            new Entity([
+                'id' => 7,
+                'role' => 'patient',
+                'is_active' => true,
+            ])
+        );
+
+        $users = $this->createStub(Table::class);
+        $users->method('find')->willReturn($userQuery);
+
+        $doctors = $this->createMock(Table::class);
+        $doctors->expects(self::never())->method('exists');
+
+        $controller = new MedicalRecordsController($request);
+        $controller->setTableLocator(
+            $this->locator([
+                'Users' => $users,
+                'Doctors' => $doctors,
+            ])
+        );
+
+        $controller->beforeFilter(
+            new Event('Controller.beforeFilter', $controller)
+        );
+
+        self::assertSame(200, $controller->getResponse()->getStatusCode());
+    }
+
     public static function protectedDoctorControllers(): array
     {
         return [

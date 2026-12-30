@@ -351,12 +351,13 @@ describe("Reception to Doctor encounter integration", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ khám" }));
     });
-    expect(await screen.findByText("Hồ sơ khám đã lưu · draft")).toBeInTheDocument();
+    expect(await screen.findByText("Hồ sơ khám đã được lưu.")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith("/doctor/medical-records", {
       encounter_id: encounterId,
       diagnosis: "Synthetic diagnosis",
       clinical_notes: null,
       treatment_plan: null,
+      prescription_items: [],
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Hoàn tất lượt khám" }));

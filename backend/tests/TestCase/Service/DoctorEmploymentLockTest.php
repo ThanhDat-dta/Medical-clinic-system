@@ -67,11 +67,22 @@ final class DoctorEmploymentLockTest extends TestCase
             );
         }
         $doctors->expects(self::once())->method('saveOrFail')->willReturn($doctor);
+
+        $profiles = $this->createStub(Table::class);
+        $profiles->method('getConnection')->willReturn($connection);
+
         $audit = $this->createStub(Table::class);
+        $audit->method('getConnection')->willReturn($connection);
+
         $auditEntity = new Entity();
         $audit->method('newEntity')->willReturn($auditEntity);
         $audit->method('saveOrFail')->willReturn($auditEntity);
-        $locator = $this->locator(['Doctors' => $doctors, 'AuditLogs' => $audit]);
+
+        $locator = $this->locator([
+            'Doctors' => $doctors,
+            'DoctorProfiles' => $profiles,
+            'AuditLogs' => $audit,
+        ]);
         $request = (new ServerRequest())->withParsedBody(['employment_status' => 'inactive']);
         $controller = new class($request) extends DoctorsController {
             public function authenticate(): void { $this->currentUser = ['sub' => 7, 'role' => 'admin']; }

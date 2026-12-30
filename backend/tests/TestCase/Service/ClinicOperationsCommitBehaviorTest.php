@@ -18,10 +18,10 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
 {
     public function testBeginFailureDoesNotRunCallback(): void
     {
-        [$connection, $driver] = $this->connectionMock([false, false]);
+        [$connection, $driver] = $this->connectionMock([false, false, false, false]);
         $driver->expects(self::once())->method('beginTransaction')->willReturn(false);
         $driver->expects(self::never())->method('commitTransaction');
-        $driver->expects(self::never())->method('rollbackTransaction');
+        $driver->expects(self::once())->method('rollbackTransaction')->willReturn(true);
         $calls = 0;
 
         try {
@@ -32,7 +32,8 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
             });
             self::fail('An unconfirmed begin must fail.');
         } catch (Outcome $exception) {
-            self::assertSame(Outcome::BEGIN_FAILED, $exception->outcome);
+            self::assertSame(Outcome::ROLLED_BACK, $exception->outcome);
+            self::assertSame(Outcome::BEGIN_FAILED, $exception->getMessage());
         }
 
         self::assertSame(0, $calls);
@@ -105,6 +106,17 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
             });
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
+        $connection->method('begin')->willReturnCallback(
+            static function () use ($driver): void {
+                $driver->beginTransaction();
+            }
+        );
+
+        $connection->method('rollback')->willReturnCallback(
+            static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            }
+        );
         $connection->method('inTransaction')->willReturn(false);
         $calls = 0;
 
@@ -161,6 +173,17 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
         $driver->expects(self::never())->method('rollbackTransaction');
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
+        $connection->method('begin')->willReturnCallback(
+            static function () use ($driver): void {
+                $driver->beginTransaction();
+            }
+        );
+
+        $connection->method('rollback')->willReturnCallback(
+            static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            }
+        );
         $connectionChecks = 0;
         $connection->method('inTransaction')->willReturnCallback(
             static function () use (&$connectionChecks, $stateSource): bool {
@@ -197,7 +220,18 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
         $driver->expects(self::once())->method('rollbackTransaction')->willReturn(false);
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturnOnConsecutiveCalls(false, true);
+        $connection->method('begin')->willReturnCallback(
+            static function () use ($driver): void {
+                $driver->beginTransaction();
+            }
+        );
+
+        $connection->method('rollback')->willReturnCallback(
+            static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            }
+        );
+        $connection->method('inTransaction')->willReturnOnConsecutiveCalls(false, true, true);
 
         try {
             $this->invokeWrapper($connection, static fn(): array => ['id' => 1]);
@@ -232,7 +266,18 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
         $driver->expects(self::never())->method('commitTransaction');
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturnOnConsecutiveCalls(false, true, false, false);
+        $connection->method('begin')->willReturnCallback(
+            static function () use ($driver): void {
+                $driver->beginTransaction();
+            }
+        );
+
+        $connection->method('rollback')->willReturnCallback(
+            static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            }
+        );
+        $connection->method('inTransaction')->willReturnOnConsecutiveCalls(false, false, false, false);
         $calls = 0;
 
         try {
@@ -469,17 +514,24 @@ final class ClinicOperationsCommitBehaviorTest extends TestCase
 
     private function connectionMock(array $driverStates): array
     {
-        $connection = $this->getMockBuilder(Connection::class)
-            ->disableOriginalConstructor()
-            ->onlyMethods(['inTransaction', 'getWriteDriver'])
-            ->getMock();
-        $connection->method('inTransaction')->willReturn(false);
         $driver = $this->getMockBuilder(Postgres::class)
             ->disableOriginalConstructor()
-            ->onlyMethods(['beginTransaction', 'commitTransaction', 'rollbackTransaction', 'inTransaction'])
+            ->onlyMethods([
+                'enabled',
+                'beginTransaction',
+                'commitTransaction',
+                'rollbackTransaction',
+                'inTransaction',
+            ])
             ->getMock();
-        $driver->method('inTransaction')->willReturnOnConsecutiveCalls(...$driverStates);
-        $connection->method('getWriteDriver')->willReturn($driver);
+
+        $driver->method('enabled')->willReturn(true);
+        $driver->method('inTransaction')
+            ->willReturnOnConsecutiveCalls(...$driverStates);
+
+        $connection = new Connection([
+            'driver' => $driver,
+        ]);
 
         return [$connection, $driver];
     }

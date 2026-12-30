@@ -15,6 +15,7 @@ frontend/.env
 # Compose / production configuration
 /.env
 /.env.production
+/.env.phase1-test
 letsencrypt/
 
 # Storage (private medical files - never commit real data)
@@ -44,3 +45,8 @@ storage/private/*
 /docker-compose.yml.backup-before-api-port
 
 /frontend/tsconfig.tsbuildinfo
+/.env.queue-it
+
+# Add Doctor isolated runtime credentials
+/.env.add-doctor-api
+/.env.add-doctor-worker

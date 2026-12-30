@@ -43,7 +43,7 @@ class DoctorScheduleExceptionService
         $table = $this->getTableLocator()->get('DoctorScheduleExceptions');
         $connection = $table->getConnection();
         $this->assertTransactionAvailable($connection);
-        return $connection->transactional(function ($connection) use (
+        return ScheduleTransaction::run($connection, function ($connection) use (
             $table,
             $doctorId,
             $startsAt,
@@ -86,7 +86,7 @@ class DoctorScheduleExceptionService
         $table = $this->getTableLocator()->get('DoctorScheduleExceptions');
         $connection = $table->getConnection();
         $this->assertTransactionAvailable($connection);
-        return $connection->transactional(function ($connection) use (
+        return ScheduleTransaction::run($connection, function ($connection) use (
             $table,
             $exceptionId,
             $reviewerId,
@@ -137,7 +137,7 @@ class DoctorScheduleExceptionService
         $table = $this->getTableLocator()->get('DoctorScheduleExceptions');
         $connection = $table->getConnection();
         $this->assertTransactionAvailable($connection);
-        $connection->transactional(function ($connection) use (
+        ScheduleTransaction::run($connection, function ($connection) use (
             $table,
             $exceptionId,
             $creatorId,

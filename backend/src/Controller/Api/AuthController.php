@@ -5,7 +5,7 @@ namespace App\Controller\Api;
 
 use App\Controller\AppController;
 use App\Integration\SMS\SmsServiceInterface;
-use App\Service\QueueService;
+use App\Service\EmailVerificationService;
 use App\Service\Auth\JwtService;
 use Cake\I18n\FrozenTime;
 use Cake\Core\Configure;
@@ -111,6 +111,10 @@ class AuthController extends AppController
         $usersTable = $this->fetchTable('Users');
 
         $identifier = $data['email'] ?? $data['phone'] ?? null;
+
+        if (is_string($identifier) && str_contains($identifier, '@')) {
+            $identifier = strtolower(trim($identifier));
+        }
         if (!$identifier || empty($data['password'])) {
             return $this->respondError('Vui lòng nhập email/số điện thoại và mật khẩu.', 422);
         }
@@ -127,10 +131,18 @@ class AuthController extends AppController
             return $this->respondError('Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.', 403);
         }
 
-        if (!$user->email_verified_at && !$user->phone_verified_at) {
-            return $this->respondError('Tài khoản chưa được xác thực. Vui lòng kiểm tra email.', 403, [
-                'requires_verification' => true,
-            ]);
+        $requiresEmailVerification = $user->role === 'doctor'
+            && !$user->email_verified_at;
+
+        $requiresAnyVerification = !$user->email_verified_at
+            && !$user->phone_verified_at;
+
+        if ($requiresEmailVerification || $requiresAnyVerification) {
+            return $this->respondError(
+                'Tài khoản chưa được xác thực. Vui lòng kiểm tra email.',
+                403,
+                ['requires_verification' => true]
+            );
         }
 
         $user->last_login_at = FrozenTime::now();
@@ -191,21 +203,21 @@ class AuthController extends AppController
             $code
         ): string {
             $lockedUser = $connection->execute(
-                'SELECT id FROM users
+                'SELECT id, email_verified_at
+                FROM users
                 WHERE id = :id AND email = :email
                 FOR UPDATE',
                 ['id' => $user->id, 'email' => $email]
             )->fetch('assoc');
 
-            if (!$lockedUser) {
+            if (!$lockedUser || $lockedUser['email_verified_at'] !== null) {
                 return 'invalid';
             }
 
             $tokenRow = $connection->execute(
-                'SELECT id FROM email_verification_tokens
+                'SELECT id
+                FROM email_verification_tokens
                 WHERE user_id = :user_id
-                AND used_at IS NULL
-                AND expires_at > NOW()
                 ORDER BY id DESC
                 LIMIT 1
                 FOR UPDATE',
@@ -217,6 +229,15 @@ class AuthController extends AppController
             }
 
             $record = $tokensTable->get($tokenRow['id']);
+
+            if (
+                $record->used_at !== null
+                || $record->expires_at === null
+                || $record->expires_at <= FrozenTime::now()
+                || $record->attempts >= 5
+            ) {
+                return 'invalid';
+            }
 
             if ($record->attempts >= 5) {
                 return 'invalid';
@@ -367,7 +388,7 @@ class AuthController extends AppController
                 'SELECT id FROM phone_otp_codes
                 WHERE user_id = :user_id
                 AND used_at IS NULL
-                AND expires_at > NOW()
+                AND expires_at > NOW() AT TIME ZONE \'Asia/Ho_Chi_Minh\'
                 ORDER BY id DESC
                 LIMIT 1
                 FOR UPDATE',
@@ -544,24 +565,6 @@ class AuthController extends AppController
             ->format('Y-m-d H:i:s.uP');
     }
 
-    private function issueEmailVerification(int $userId, string $email): void
-    {
-        $tokensTable = $this->fetchTable('EmailVerificationTokens');
-        $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-
-        $tokensTable->getConnection()->transactional(function () use ($tokensTable, $userId, $email, $code): void {
-            $tokensTable->saveOrFail($tokensTable->newEntity([
-                'user_id' => $userId,
-                'token_hash' => hash_hmac('sha256', $code, (string)Configure::read('Security.salt')),
-                'expires_at' => FrozenTime::now()->addMinutes(10),
-            ]));
-
-            if (!(new QueueService())->enqueueVerificationEmail($email, $code)) {
-                throw new \RuntimeException('Không thể thêm email xác thực vào hàng đợi.');
-            }
-        });
-    }
-
     private function issueOtp(int $userId, string $phone): array
     {
         $otpTable = $this->fetchTable('PhoneOtpCodes');
@@ -599,5 +602,14 @@ class AuthController extends AppController
         }
 
         return null;
+    }
+
+    protected function issueEmailVerification(
+        int $userId,
+        string $email
+    ): void {
+        (new EmailVerificationService(
+            $this->fetchTable('EmailVerificationTokens')
+        ))->issue($userId, $email);
     }
 }

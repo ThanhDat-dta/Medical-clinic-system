@@ -192,7 +192,9 @@ export default function PatientAppointmentsSection() {
                   </span>
                   <span className="flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5" />
-                    {appt.specialty?.name ?? "Chuyên khoa"}
+                    {appt.doctor?.specialty?.name
+                      ?? appt.specialty?.name
+                      ?? "Chuyên khoa"}
                   </span>
                   {tab === "upcoming" && (
                     <span className="text-primary">Còn {formatDistanceToNowStrict(scheduled, { locale: vi })}</span>
@@ -299,7 +301,14 @@ export default function PatientAppointmentsSection() {
             {appointmentDetails && (
               <dl className="space-y-3 text-sm">
                 <DetailRow label="Bác sĩ" value={appointmentDetails.doctor?.doctor_profile?.display_name ?? "Bác sĩ"} />
-                <DetailRow label="Chuyên khoa" value={appointmentDetails.specialty?.name ?? "Chưa có thông tin"} />
+                <DetailRow
+                  label="Chuyên khoa"
+                  value={
+                    appointmentDetails.doctor?.specialty?.name
+                    ?? appointmentDetails.specialty?.name
+                    ?? "Chưa có thông tin"
+                  }
+                />
                 <DetailRow label="Thời gian" value={format(parseISO(appointmentDetails.scheduled_at), "HH:mm, dd/MM/yyyy", { locale: vi })} />
                 <DetailRow label="Thời lượng" value={`${appointmentDetails.duration_minutes} phút`} />
                 <DetailRow label="Trạng thái" value={STATUS_LABEL[appointmentDetails.status]?.label ?? appointmentDetails.status} />

@@ -21,6 +21,18 @@ class SmtpEmailProvider implements EmailServiceInterface
         return $this->send($toEmail, "Mã xác thực tài khoản của bạn", "verify_email", ["code" => $code]);
     }
 
+    public function sendVerificationEmailDetailed(
+        string $toEmail,
+        string $code
+    ): array {
+        return $this->sendDetailed(
+            $toEmail,
+            "Mã xác thực tài khoản của bạn",
+            "verify_email",
+            ["code" => $code]
+        );
+    }
+
     public function sendAppointmentConfirmation(string $toEmail, array $appointment, ?string $eventId = null): bool
     {
         return $this->send($toEmail, "Xác nhận lịch khám", "appointment_confirmation", ["appointment" => $appointment], $eventId);
@@ -73,6 +85,32 @@ class SmtpEmailProvider implements EmailServiceInterface
     {
         return $this->sendDetailed($toEmail, $subject, $template, $viewVars, $eventId)['outcome'] === 'accepted';
     }
+    
+    private function sanitizeSmtpResponse(array $response): array
+    {
+        $sanitized = [];
+
+        foreach (array_slice($response, 0, 10) as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+
+            $code = $entry['code'] ?? null;
+
+            if (
+                !is_string($code)
+                || preg_match('/^[1-5]\d{2}$/', $code) !== 1
+            ) {
+                continue;
+            }
+
+            $sanitized[] = [
+                'code' => $code,
+            ];
+        }
+
+        return $sanitized;
+    }
 
     private function sendDetailed(
         string $toEmail,
@@ -93,41 +131,51 @@ class SmtpEmailProvider implements EmailServiceInterface
                 ->setSubject($subject)
                 ->setEmailFormat("html")
                 ->viewBuilder()->setTemplate($template)->setLayout("email_layout");
+
             if ($eventId !== null) {
                 $mailer->setHeaders(['Message-ID' => '<' . $messageId . '>']);
             }
+
             $mailer->setViewVars($viewVars);
             $mailer->deliver();
+
             $transport = $mailer->getTransport();
             $response = $transport instanceof ObservedSmtpTransport
                 ? $transport->getDataResponse()
                 : [];
+
             if ($response === [] && $transport instanceof ObservedSmtpTransport) {
                 $response = $transport->getLastResponse();
             }
+
             $lastResponse = $response === [] ? null : end($response);
             $lastCode = is_array($lastResponse) ? (string)($lastResponse['code'] ?? '') : null;
 
             return [
                 'outcome' => $lastCode === '250' ? 'accepted' : 'unknown',
-                'smtp_response' => $response,
+                'smtp_response' => $this->sanitizeSmtpResponse($response),
                 'message_id' => $messageId,
                 'provider_message_id' => null,
-                'error' => $lastCode === '250' ? null : 'SMTP delivery returned without a recorded DATA acceptance response.',
+                'error' => $lastCode === '250' ? null : 'SMTP_ACCEPTANCE_NOT_CONFIRMED',
             ];
         } catch (\Throwable $e) {
-            Log::error("Gửi email thất bại: " . $e->getMessage());
+            Log::error('SMTP delivery failed; inspect sanitized delivery evidence.');
+
             $transport = $mailer?->getTransport();
             $response = $transport instanceof ObservedSmtpTransport
                 ? $transport->getDataResponse()
                 : [];
+
             if ($response === [] && $transport instanceof ObservedSmtpTransport) {
                 $response = $transport->getLastResponse();
             }
+
             $dataStarted = $transport instanceof ObservedSmtpTransport
                 && $transport->hasStartedDataTransfer();
+
             $lastResponse = $response === [] ? null : end($response);
             $lastCode = is_array($lastResponse) ? (string)($lastResponse['code'] ?? '') : null;
+
             $outcome = $dataStarted && $lastCode === '250'
                 ? 'accepted'
                 : (!$dataStarted || ($lastCode !== null && preg_match('/^[45]\d\d$/', $lastCode))
@@ -136,10 +184,10 @@ class SmtpEmailProvider implements EmailServiceInterface
 
             return [
                 'outcome' => $outcome,
-                'smtp_response' => $response,
+                'smtp_response' => $this->sanitizeSmtpResponse($response),
                 'message_id' => $messageId,
                 'provider_message_id' => null,
-                'error' => $e->getMessage(),
+                'error' => 'SMTP_DELIVERY_EXCEPTION',
             ];
         }
     }

@@ -4,6 +4,7 @@ import { Check, ExternalLink, X } from "lucide-react";
 import { api } from "../../services/api";
 import type { DoctorQualification } from "../../types";
 import { getApiErrorMessage } from "../../utils/apiError";
+import { usePrivateFilePreview } from "../../hooks/usePrivateFilePreview";
 
 const STATUS_TABS = [
   { key: "pending", label: "Chờ xử lý" },
@@ -17,6 +18,7 @@ export default function AdminDoctorVerifications() {
   const [tab, setTab] = useState<(typeof STATUS_TABS)[number]["key"]>("pending");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [documentError, setDocumentError] = useState<string | null>(null);
+  const openPrivateFile = usePrivateFilePreview(setDocumentError);
 
   const { data: items, isLoading } = useQuery({
     queryKey: ["admin", "doctor-verifications", tab],
@@ -37,21 +39,12 @@ export default function AdminDoctorVerifications() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin", "doctor-verifications"] }),
   });
 
-  async function openDocument(id: number) {
-    setDocumentError(null);
-    const preview = window.open("about:blank", "_blank");
-    if (!preview) {
-      setDocumentError("Trình duyệt đã chặn cửa sổ xem tài liệu. Hãy cho phép mở cửa sổ bật lên rồi thử lại.");
-      return;
-    }
-    preview.opener = null;
-    try {
-      const { data } = await api.get<{ url: string }>(`/admin/doctor-verifications/${id}/document`);
-      preview.location.href = data.url;
-    } catch (error: unknown) {
-      preview.close();
-      setDocumentError(getApiErrorMessage(error, "Không thể mở tài liệu xác minh."));
-    }
+  function openDocument(id: number) {
+    void openPrivateFile(
+      `/admin/doctor-verifications/${id}/document/content`,
+      ["application/pdf", "image/jpeg", "image/png", "image/webp"],
+      "Không thể mở tài liệu xác minh.",
+    );
   }
 
   return (

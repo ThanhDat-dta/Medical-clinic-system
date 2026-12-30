@@ -12,5 +12,10 @@ class DoctorQualificationsTable extends Table
         parent::initialize($config);
         $this->setTable('doctor_qualifications');
         $this->belongsTo('Doctors');
+        $this->hasMany('DoctorQualificationReviews', [
+            'foreignKey' => 'qualification_id',
+            'dependent' => false,
+            'cascadeCallbacks' => false,
+        ]);
     }
 }

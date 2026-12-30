@@ -5,6 +5,7 @@ namespace App\Controller\Api;
 
 use App\Controller\AppController;
 use App\Service\AppointmentService;
+use App\Service\DoctorResponseSerializer;
 use Cake\I18n\FrozenTime;
 
 /** Danh sách bác sĩ công khai cho bệnh nhân duyệt & đặt lịch */
@@ -28,7 +29,14 @@ class DoctorsController extends AppController
         $this->attachPatientCounts($doctors);
         $this->attachTodayAvailability($doctors);
 
-        return $this->respond(["doctors" => $doctors]);
+        $serializer = new DoctorResponseSerializer();
+
+        return $this->respond([
+            "doctors" => array_map(
+                fn ($doctor): array => $serializer->serializePublicDoctor($doctor),
+                $doctors
+            ),
+        ]);
     }
 
     public function view($id)
@@ -42,7 +50,11 @@ class DoctorsController extends AppController
         $this->attachPatientCounts($doctors);
         $this->attachTodayAvailability($doctors);
 
-        return $this->respond(["doctor" => $doctors[0]]);
+        $serializer = new DoctorResponseSerializer();
+
+        return $this->respond([
+            "doctor" => $serializer->serializePublicDoctor($doctors[0]),
+        ]);
     }
 
     public function availableSlots($id)

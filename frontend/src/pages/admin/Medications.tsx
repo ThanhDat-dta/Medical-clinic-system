@@ -6,6 +6,7 @@ import type { Medication, StockMovement } from "../../types";
 import { getApiErrorMessage } from "../../utils/apiError";
 
 const CATEGORIES = ["Tim mạch", "Tiêu hóa", "Thần kinh", "Kháng sinh", "Nội tiết", "Giảm đau", "Dị ứng", "Vitamin"];
+const OTHER_CATEGORY_VALUE = "__other__";
 
 interface MedForm {
   name: string; generic_name: string; category: string; description: string;
@@ -74,6 +75,7 @@ export default function AdminManageMedications() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<MedForm>(EMPTY_FORM);
+  const [newCategoryName, setNewCategoryName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState<"catalog" | "dispensing" | "history">("catalog");
   const [receiveMedication, setReceiveMedication] = useState<Medication | null>(null);
@@ -86,6 +88,15 @@ export default function AdminManageMedications() {
     queryKey: ["admin", "medications"],
     queryFn: async () => (await api.get<{ medications: Medication[] }>("/admin/medications")).data.medications,
   });
+
+  const availableCategories = [
+    ...new Set([
+      ...CATEGORIES,
+      ...(medications ?? [])
+        .map((m) => m.category?.trim())
+        .filter((value): value is string => Boolean(value)),
+    ]),
+  ];
 
   const {
     data: pendingPrescriptions,
@@ -122,10 +133,16 @@ export default function AdminManageMedications() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
+      const normalizedCategory = newCategoryName.trim();
+
+      const selectedCategory =
+        form.category === OTHER_CATEGORY_VALUE
+          ? normalizedCategory
+          : form.category;
       const payload = {
         name: form.name,
         generic_name: form.generic_name,
-        category: form.category,
+        category: selectedCategory,
         description: form.description,
         indication: form.indication,
         contraindications: form.contraindications,
@@ -145,6 +162,7 @@ export default function AdminManageMedications() {
       setFormOpen(false);
       setEditingId(null);
       setForm(EMPTY_FORM);
+      setNewCategoryName("");
       setError(null);
     },
     onError: (err: unknown) => setError(getApiErrorMessage(err, "Lưu thất bại.")),
@@ -386,7 +404,7 @@ export default function AdminManageMedications() {
         >
           Tất cả
         </button>
-        {CATEGORIES.map((c) => (
+        {availableCategories.map((c) => (
           <button
             key={c}
             onClick={() => setCategory(c)}
@@ -472,17 +490,54 @@ export default function AdminManageMedications() {
               <Field label="Tên thuốc" value={form.name} onChange={(v) => setForm((f) => ({ ...f, name: v }))} />
               <Field label="Hoạt chất" value={form.generic_name} onChange={(v) => setForm((f) => ({ ...f, generic_name: v }))} />
               <div>
-                <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">Nhóm thuốc</label>
+                <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">
+                  Nhóm thuốc
+                </label>
+
                 <select
                   value={form.category}
-                  onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+                  onChange={(e) => {
+                    const value = e.target.value;
+
+                    setForm((f) => ({ ...f, category: value }));
+
+                    if (value === OTHER_CATEGORY_VALUE) {
+                      setNewCategoryName("");
+                    }
+                  }}
                   className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
                 >
                   <option value="">Chọn nhóm</option>
-                  {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
+
+                  {availableCategories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
                   ))}
+
+                  <option value={OTHER_CATEGORY_VALUE}>Nhóm khác</option>
                 </select>
+
+                {form.category === OTHER_CATEGORY_VALUE && (
+                  <div className="mt-2">
+                    <label className="block text-xs font-semibold text-gray-500 mb-1">
+                      Tên nhóm thuốc mới
+                    </label>
+
+                    <input
+                      type="text"
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      maxLength={50}
+                      placeholder="Nhập tên nhóm thuốc..."
+                      className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm"
+                    />
+
+                    <p className="mt-1 text-xs text-gray-400">
+                      Tối đa 50 ký tự.
+                    </p>
+                  </div>
+                )}
               </div>
               <Field label="Hạn dùng" type="date" value={form.expiry_date} onChange={(v) => setForm((f) => ({ ...f, expiry_date: v }))} />
               <Field label="Đơn vị xuất nhỏ nhất" value={form.dispensing_unit} onChange={(v) => setForm((f) => ({ ...f, dispensing_unit: v }))} />
@@ -525,7 +580,11 @@ export default function AdminManageMedications() {
               </button>
               <button
                 onClick={() => saveMutation.mutate()}
-                disabled={saveMutation.isPending}
+                disabled={
+                  saveMutation.isPending ||
+                  (form.category === OTHER_CATEGORY_VALUE &&
+                    (!newCategoryName.trim() || newCategoryName.trim().length > 50))
+                }
                 className="px-4 py-2.5 rounded-lg bg-primary text-white text-sm font-medium flex items-center gap-2 disabled:opacity-60"
               >
                 {saveMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}

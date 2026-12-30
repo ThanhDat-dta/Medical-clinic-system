@@ -107,7 +107,7 @@ function parseAppointment(value: unknown): AppointmentOption | null {
   const patient = nestedRecord(appointment?.patient);
   const doctor = nestedRecord(appointment?.doctor);
   const profile = nestedRecord(doctor?.doctor_profile);
-  const specialty = nestedRecord(appointment?.specialty) ?? nestedRecord(doctor?.specialty);
+  const specialty = nestedRecord(doctor?.specialty) ?? nestedRecord(appointment?.specialty);
   const patientProfile = nestedRecord(patient?.user);
   const status = appointment?.status;
 

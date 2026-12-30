@@ -1,9 +1,14 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { format, parseISO } from "date-fns";
 import { api } from "../../services/api";
-import type { Appointment, PatientProfile } from "../../types";
+import type {
+  Appointment,
+  PatientProfile,
+  Medication,
+  Prescription,
+} from "../../types";
 
 interface EncounterMedicalRecord {
   id: number;
@@ -11,7 +16,48 @@ interface EncounterMedicalRecord {
   diagnosis: string;
   clinical_notes: string | null;
   treatment_plan: string | null;
+  blood_pressure: string | null;
+  heart_rate: number | null;
+  spo2: number | null;
+  weight_at_visit: number | null;
+  advice_note: string | null;
+  follow_up_note: string | null;
   is_published: boolean;
+  prescriptions?: Prescription[];
+}
+
+type PrescriptionDraft = {
+  id?: number;
+  medication_id: string;
+  dosage: string;
+  quantity_mode: "scheduled" | "manual";
+  units_per_dose: string;
+  frequency_per_day: string;
+  duration_days: string;
+  total_quantity: string;
+  instructions: string;
+};
+
+const emptyPrescription: PrescriptionDraft = {
+  medication_id: "",
+  dosage: "",
+  quantity_mode: "scheduled",
+  units_per_dose: "1",
+  frequency_per_day: "",
+  duration_days: "",
+  total_quantity: "",
+  instructions: "",
+};
+
+function getPrescriptionTotalQuantity(item: PrescriptionDraft): number {
+  const total =
+    item.quantity_mode === "manual"
+      ? Number(item.total_quantity)
+      : Number(item.units_per_dose) *
+        Number(item.frequency_per_day) *
+        Number(item.duration_days);
+
+  return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
 interface DoctorEncounter {
@@ -52,35 +98,249 @@ export default function DoctorEncounterWorkspace({
   const [diagnosis, setDiagnosis] = useState("");
   const [clinicalNotes, setClinicalNotes] = useState("");
   const [treatmentPlan, setTreatmentPlan] = useState("");
+  const [prescriptions, setPrescriptions] = useState<PrescriptionDraft[]>([]);
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null);
+  const [apiPrescriptionWarnings, setApiPrescriptionWarnings] =
+  useState<string[]>([]);
+
   const recordWriteLock = useRef(false);
   const completionLock = useRef(false);
   const publishLock = useRef(false);
+  useEffect(() => {
+    setApiPrescriptionWarnings([]);
+  }, [encounterId]);
 
   const encounterQuery = useQuery({
     queryKey: ["doctor", "encounter", encounterId],
     queryFn: async () => (await api.get<{ encounter: DoctorEncounter }>(`/doctor/encounters/${encounterId}`)).data.encounter,
   });
+
+  const encounter = encounterQuery.data;
+  const record = encounter?.medical_record;
+
+  const hydrationKey = encounter
+    ? `${encounter.id}:${record?.id ?? "new"}`
+    : null;
+
+  if (hydrationKey !== null && hydratedKey !== hydrationKey) {
+    setHydratedKey(hydrationKey);
+
+    if (!record) {
+      setDiagnosis("");
+      setClinicalNotes("");
+      setTreatmentPlan("");
+      setPrescriptions([]);
+    } else {
+      setDiagnosis(record.diagnosis ?? "");
+      setClinicalNotes(record.clinical_notes ?? "");
+      setTreatmentPlan(record.treatment_plan ?? "");
+
+      const savedPrescriptions = record.prescriptions ?? [];
+
+      setPrescriptions(
+        savedPrescriptions.length > 1
+          ? []
+          : (savedPrescriptions[0]?.prescription_items ?? []).map((item) => ({
+              id: item.id,
+              medication_id:
+                item.medication_id == null ? "" : String(item.medication_id),
+              dosage: item.dosage ?? "",
+              quantity_mode: item.quantity_mode ?? "scheduled",
+              units_per_dose: String(item.units_per_dose ?? "1"),
+              frequency_per_day: String(item.frequency_per_day ?? ""),
+              duration_days: String(item.duration_days ?? ""),
+              total_quantity: String(item.total_quantity ?? ""),
+              instructions: item.instructions ?? "",
+            })),
+      );
+    }
+  }
+
   const patientQuery = useQuery({
     queryKey: ["doctor", "patients", encounterQuery.data?.patient_id],
     queryFn: async () => (await api.get<DoctorPatientDetail>(`/doctor/patients/${encounterQuery.data!.patient_id}`)).data,
     enabled: encounterQuery.data !== undefined,
   });
 
+  const medicationsQuery = useQuery({
+    queryKey: ["doctor", "medications"],
+    queryFn: async () =>
+      (await api.get<{ medications: Medication[] }>("/doctor/medications"))
+        .data.medications,
+  });
+
+  const medications = medicationsQuery.data ?? [];
+  const patientAllergies =
+    patientQuery.data?.patient.patient_allergies ?? [];
+
+  const plannedQuantityByMedication = new Map<number, number>();
+
+  for (const item of prescriptions) {
+    const medicationId = Number(item.medication_id);
+    const total = getPrescriptionTotalQuantity(item);
+
+    if (!Number.isInteger(medicationId) || medicationId <= 0 || total <= 0) {
+      continue;
+    }
+
+    plannedQuantityByMedication.set(
+      medicationId,
+      (plannedQuantityByMedication.get(medicationId) ?? 0) + total,
+    );
+  }
+
+  const livePrescriptionWarnings: string[] = [];
+
+  // Cảnh báo tồn kho: cộng tổng các dòng cùng một thuốc.
+  for (const [medicationId, plannedQuantity] of plannedQuantityByMedication) {
+    const medication = medications.find(
+      (entry) => entry.id === medicationId,
+    );
+
+    if (!medication) continue;
+
+    if (plannedQuantity > medication.stock_quantity) {
+      livePrescriptionWarnings.push(
+        `Tồn kho ${medication.name} không đủ: cần ${plannedQuantity} ${
+          medication.dispensing_unit ?? "đơn vị"
+        }, hiện còn ${medication.stock_quantity}.`,
+      );
+    }
+  }
+
+  // Cảnh báo dị ứng: đối chiếu allergen với tên, generic name và mô tả thuốc.
+  for (const item of prescriptions) {
+    const medication = medications.find(
+      (entry) => entry.id === Number(item.medication_id),
+    );
+
+    if (!medication) continue;
+
+    const searchableMedication = [
+      medication.name,
+      medication.generic_name ?? "",
+      medication.description ?? "",
+    ]
+      .join(" ")
+      .toLocaleLowerCase("vi");
+
+    for (const allergy of patientAllergies) {
+      const allergen = allergy.allergen.trim().toLocaleLowerCase("vi");
+
+      if (allergen && searchableMedication.includes(allergen)) {
+        livePrescriptionWarnings.push(
+          `Cảnh báo dị ứng: bệnh nhân khai dị ứng "${allergy.allergen}", có thể liên quan đến ${medication.name}.`,
+        );
+      }
+    }
+  }
+
+  const prescriptionWarnings = [
+    ...new Set([
+      ...livePrescriptionWarnings,
+      ...apiPrescriptionWarnings,
+    ]),
+  ];
+
   const medicalRecordMutation = useMutation({
-    mutationFn: async () => api.post("/doctor/medical-records", {
-      encounter_id: encounterId,
-      diagnosis: diagnosis.trim(),
-      clinical_notes: clinicalNotes.trim() || null,
-      treatment_plan: treatmentPlan.trim() || null,
-    }),
-    onSuccess: async () => {
+    mutationFn: async () => {
+      const encounter = encounterQuery.data;
+
+      if (!encounter || encounter.status !== "in_progress") {
+        throw new Error("Encounter không còn ở trạng thái đang khám.");
+      }
+
+      const record = encounter.medical_record;
+      const savedPrescriptions = record?.prescriptions ?? [];
+
+      if (record) {
+        const canEdit =
+          record.record_status === "draft" &&
+          record.is_published === false &&
+          savedPrescriptions.length <= 1 &&
+          (
+            savedPrescriptions.length === 0 ||
+            savedPrescriptions[0].dispensing_status === "prescribed"
+          );
+
+        if (!canEdit) {
+          throw new Error("Hồ sơ hoặc đơn thuốc không còn được phép chỉnh sửa.");
+        }
+      }
+
+      const prescriptionItems = prescriptions.map((item) => ({
+        ...(item.id !== undefined ? { id: item.id } : {}),
+        medication_id: Number(item.medication_id),
+        dosage: item.dosage.trim(),
+        quantity_mode: item.quantity_mode,
+        units_per_dose:
+          item.quantity_mode === "scheduled"
+            ? Number(item.units_per_dose)
+            : null,
+        frequency_per_day:
+          item.quantity_mode === "scheduled"
+            ? Number(item.frequency_per_day)
+            : null,
+        duration_days:
+          item.quantity_mode === "scheduled"
+            ? Number(item.duration_days)
+            : null,
+        total_quantity:
+          item.quantity_mode === "manual"
+            ? Number(item.total_quantity)
+            : null,
+        instructions: item.instructions.trim() || null,
+      }));
+
+      const payload = {
+        encounter_id: encounter.id,
+        diagnosis: diagnosis.trim(),
+        clinical_notes: clinicalNotes.trim() || null,
+        treatment_plan: treatmentPlan.trim() || null,
+        prescription_items: prescriptionItems,
+      };
+
+      if (record) {
+        return api.patch<{ prescription_warnings?: string[] }>(
+          `/doctor/medical-records/${record.id}`,
+          payload,
+        );
+      }
+
+      return api.post<{ prescription_warnings?: string[] }>(
+        "/doctor/medical-records",
+        payload,
+      );
+    },
+
+    onSuccess: async (response) => {
+      const warnings = response.data?.prescription_warnings;
+
+      setApiPrescriptionWarnings(
+        Array.isArray(warnings)
+          ? warnings.filter(
+              (warning): warning is string =>
+                typeof warning === "string",
+            )
+          : [],
+      );
+
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["doctor", "encounter", encounterId] }),
-        queryClient.invalidateQueries({ queryKey: ["doctor", "queue", serviceDate] }),
-        queryClient.invalidateQueries({ queryKey: ["doctor", "appointments", serviceDate] }),
-        queryClient.invalidateQueries({ queryKey: ["doctor", "patients", encounterQuery.data?.patient_id] }),
+        queryClient.invalidateQueries({
+          queryKey: ["doctor", "encounter", encounterId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["doctor", "queue", serviceDate],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["doctor", "appointments", serviceDate],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["doctor", "patients", encounterQuery.data?.patient_id],
+        }),
       ]);
     },
+
     onSettled: () => {
       recordWriteLock.current = false;
     },
@@ -115,9 +375,91 @@ export default function DoctorEncounterWorkspace({
       },
     });
 
+  const currentEncounter = encounterQuery.data;
+  const currentRecord = currentEncounter?.medical_record;
+  const currentPrescriptions = currentRecord?.prescriptions ?? [];
+  const prescriptionEditBlocked = currentPrescriptions.length > 1;
+
+  const canEditMedicalRecord =
+    currentEncounter?.status === "in_progress" &&
+    currentRecord?.record_status === "draft" &&
+    currentRecord.is_published === false &&
+    currentPrescriptions.length <= 1 &&
+    (
+      currentPrescriptions.length === 0 ||
+      currentPrescriptions[0].dispensing_status === "prescribed"
+    );
+
+  const canCreateMedicalRecord =
+    currentEncounter?.status === "in_progress" &&
+    !currentRecord;
+
+  const canWriteMedicalRecord =
+    canCreateMedicalRecord || canEditMedicalRecord;
+
+  function updatePrescription(
+    index: number,
+    patch: Partial<PrescriptionDraft>,
+  ) {
+    setPrescriptions((current) =>
+      current.map((item, i) =>
+        i === index ? { ...item, ...patch } : item,
+      ),
+    );
+  }
+
+  function isPositiveNumber(value: string): boolean {
+    const number = Number(value);
+    return value.trim() !== "" && Number.isFinite(number) && number > 0;
+  }
+
+  function isValidPrescription(item: PrescriptionDraft): boolean {
+    const medications = medicationsQuery.data ?? [];
+    const medicationId = Number(item.medication_id);
+
+    if (
+      !Number.isInteger(medicationId) ||
+      medicationId <= 0 ||
+      !medications.some((medication) => medication.id === medicationId) ||
+      !item.dosage.trim()
+    ) {
+      return false;
+    }
+
+    if (item.quantity_mode === "scheduled") {
+      return (
+        isPositiveNumber(item.units_per_dose) &&
+        isPositiveNumber(item.frequency_per_day) &&
+        Number.isInteger(Number(item.frequency_per_day)) &&
+        isPositiveNumber(item.duration_days) &&
+        Number.isInteger(Number(item.duration_days))
+      );
+    }
+
+    return isPositiveNumber(item.total_quantity);
+  }
+
   function saveMedicalRecord(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (diagnosis.trim() && !recordWriteLock.current && !medicalRecordMutation.isPending) {
+
+    if (!canWriteMedicalRecord || !diagnosis.trim()) {
+      return;
+    }
+
+    if (prescriptions.length > 0) {
+      if (medicationsQuery.isLoading || medicationsQuery.isError) {
+        return;
+      }
+
+      if (prescriptions.some((item) => !isValidPrescription(item))) {
+        return;
+      }
+    }
+
+    if (
+      !recordWriteLock.current &&
+      !medicalRecordMutation.isPending
+    ) {
       recordWriteLock.current = true;
       medicalRecordMutation.mutate();
     }
@@ -239,7 +581,66 @@ export default function DoctorEncounterWorkspace({
             )}
           </div>
 
-          {encounterQuery.data.medical_record ? (
+          {prescriptionEditBlocked && (
+            <p role="alert" className="mb-3 text-sm text-danger">
+              Hồ sơ có nhiều đơn thuốc. Không thể chỉnh sửa đơn thuốc tại màn hình này.
+              Vui lòng kiểm tra dữ liệu trước khi tiếp tục.
+            </p>
+          )}
+
+          {record && (
+            <div className="rounded-xl border border-gray-100 p-4">
+              <h3 className="font-semibold text-gray-900">
+                Sinh hiệu và ghi chú đã lưu
+              </h3>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Info
+                  label="Huyết áp"
+                  value={record.blood_pressure || "Chưa ghi nhận"}
+                />
+                <Info
+                  label="Nhịp tim"
+                  value={
+                    record.heart_rate == null
+                      ? "Chưa ghi nhận"
+                      : `${record.heart_rate} lần/phút`
+                  }
+                />
+                <Info
+                  label="SpO₂"
+                  value={
+                    record.spo2 == null
+                      ? "Chưa ghi nhận"
+                      : `${record.spo2}%`
+                  }
+                />
+                <Info
+                  label="Cân nặng"
+                  value={
+                    record.weight_at_visit == null
+                      ? "Chưa ghi nhận"
+                      : `${record.weight_at_visit} kg`
+                  }
+                />
+              </div>
+
+              {record.advice_note && (
+                <p className="mt-3 text-sm text-gray-700">
+                  <strong>Lời dặn:</strong> {record.advice_note}
+                </p>
+              )}
+
+              {record.follow_up_note && (
+                <p className="mt-2 text-sm text-gray-700">
+                  <strong>Hướng dẫn tái khám:</strong>{" "}
+                  {record.follow_up_note}
+                </p>
+              )}
+            </div>
+          )}
+
+          {encounterQuery.data.medical_record && !canEditMedicalRecord ? (
             <div className="rounded-xl border border-success/20 bg-success/5 p-4">
               <p className="text-xs font-semibold uppercase text-success">Hồ sơ khám đã lưu · {encounterQuery.data.medical_record.record_status}</p>
               <p className="mt-2 text-sm text-gray-800"><strong>Chẩn đoán:</strong> {encounterQuery.data.medical_record.diagnosis}</p>
@@ -249,8 +650,55 @@ export default function DoctorEncounterWorkspace({
               {encounterQuery.data.medical_record.treatment_plan && (
                 <p className="mt-1 text-sm text-gray-700"><strong>Điều trị:</strong> {encounterQuery.data.medical_record.treatment_plan}</p>
               )}
+              {encounterQuery.data.medical_record.prescriptions?.map(
+                (prescription) => (
+                  <div
+                    key={prescription.id}
+                    className="mt-3 border-t border-success/20 pt-3"
+                  >
+                    <p className="text-sm font-semibold text-gray-800">
+                      Đơn thuốc
+                    </p>
+
+                    {prescription.prescription_items?.map((item) => (
+                      <div
+                        key={item.id}
+                        className="mt-2 rounded-lg bg-white p-3 text-sm"
+                      >
+                        <p className="font-medium text-gray-800">
+                          {item.medication_name ||
+                            item.medication?.name ||
+                            `Thuốc #${item.medication_id}`}
+                        </p>
+
+                        <p className="text-gray-600">
+                          Liều dùng: {item.dosage}
+                        </p>
+
+                        {item.quantity_mode === "scheduled" ? (
+                          <p className="text-gray-600">
+                            {item.units_per_dose} đơn vị/lần ·
+                            {` ${item.frequency_per_day} lần/ngày · `}
+                            {item.duration_days} ngày
+                          </p>
+                        ) : (
+                          <p className="text-gray-600">
+                            Tổng số lượng: {item.total_quantity}
+                          </p>
+                        )}
+
+                        {item.instructions && (
+                          <p className="text-gray-600">
+                            Hướng dẫn: {item.instructions}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ),
+              )}
             </div>
-          ) : encounterQuery.data.status === "in_progress" ? (
+          ) : canWriteMedicalRecord ? (
             <form onSubmit={saveMedicalRecord} className="space-y-3 rounded-xl border border-gray-100 p-4">
               <h3 className="font-semibold text-gray-900">Hồ sơ khám bệnh</h3>
               <label className="block text-sm font-medium text-gray-700">
@@ -284,16 +732,322 @@ export default function DoctorEncounterWorkspace({
                   placeholder="Hướng điều trị"
                 />
               </label>
+
+              <div className="space-y-3 rounded-lg border border-gray-200 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-sm font-semibold text-gray-900">
+                    Đơn thuốc
+                  </h4>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPrescriptions((current) => [
+                        ...current,
+                        { ...emptyPrescription },
+                      ])
+                    }
+                    disabled={
+                      medicationsQuery.isLoading ||
+                      medicationsQuery.isError
+                    }
+                    className="rounded-lg border border-primary px-3 py-1.5 text-xs font-medium text-primary disabled:opacity-50"
+                  >
+                    Thêm thuốc
+                  </button>
+                </div>
+
+                {medicationsQuery.isLoading && (
+                  <p role="status" className="text-sm text-gray-500">
+                    Đang tải danh mục thuốc...
+                  </p>
+                )}
+
+                {medicationsQuery.isError && (
+                  <p role="alert" className="text-sm text-danger">
+                    Không tải được danh mục thuốc. Không thể kê đơn lúc này.
+                  </p>
+                )}
+
+                {prescriptions.map((item, index) => (
+                  <div
+                    key={index}
+                    className="space-y-3 rounded-lg bg-gray-50 p-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="text-sm font-medium text-gray-800">
+                        Thuốc #{index + 1}
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrescriptions((current) =>
+                            current.filter((_, i) => i !== index),
+                          )
+                        }
+                        className="text-xs font-medium text-danger"
+                      >
+                        Xóa
+                      </button>
+                    </div>
+
+                    <label className="block text-sm text-gray-700">
+                      Thuốc *
+                      <select
+                        value={item.medication_id}
+                        onChange={(event) =>
+                          updatePrescription(index, {
+                            medication_id: event.target.value,
+                          })
+                        }
+                        required
+                        className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                      >
+                        <option value="">Chọn thuốc</option>
+                        {(medicationsQuery.data ?? []).map((medication) => (
+                          <option
+                            key={medication.id}
+                            value={medication.id}
+                          >
+                            {medication.name}
+                            {medication.generic_name
+                              ? ` (${medication.generic_name})`
+                              : ""}
+                            {" · Tồn kho: "}
+                            {medication.stock_quantity}
+                            {" "}
+                            {medication.dispensing_unit ?? "đơn vị"}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {(() => {
+                      const medication = medications.find(
+                        (entry) => entry.id === Number(item.medication_id),
+                      );
+
+                      if (!medication) return null;
+
+                      const total = getPrescriptionTotalQuantity(item);
+
+                      return (
+                        <div className="rounded-lg bg-white p-3 text-xs text-gray-700">
+                          {medication.indication && (
+                            <p>
+                              <strong>Công dụng:</strong> {medication.indication}
+                            </p>
+                          )}
+
+                          {medication.category && (
+                            <p className="mt-1">
+                              <strong>Nhóm thuốc:</strong> {medication.category}
+                            </p>
+                          )}
+
+                          {medication.contraindications && (
+                            <p className="mt-1 text-amber-700">
+                              <strong>Chống chỉ định:</strong>{" "}
+                              {medication.contraindications}
+                            </p>
+                          )}
+
+                          {medication.common_side_effects && (
+                            <p className="mt-1">
+                              <strong>Tác dụng phụ thường gặp:</strong>{" "}
+                              {medication.common_side_effects}
+                            </p>
+                          )}
+
+                          <p className="mt-1">
+                            <strong>Tồn kho:</strong> {medication.stock_quantity}{" "}
+                            {medication.dispensing_unit ?? "đơn vị"}
+                          </p>
+
+                          {total > 0 && (
+                            <p className="mt-1 font-semibold">
+                              Tổng lượng dự kiến: {total}{" "}
+                              {medication.dispensing_unit ?? "đơn vị"}
+                              {" (chưa trừ kho)"}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <label className="block text-sm text-gray-700">
+                      Liều dùng *
+                      <input
+                        value={item.dosage}
+                        onChange={(event) =>
+                          updatePrescription(index, {
+                            dosage: event.target.value,
+                          })
+                        }
+                        required
+                        className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                        placeholder="Nhập liều dùng"
+                      />
+                    </label>
+
+                    <label className="block text-sm text-gray-700">
+                      Cách tính số lượng
+                      <select
+                        value={item.quantity_mode}
+                        onChange={(event) =>
+                          updatePrescription(index, {
+                            quantity_mode: event.target.value as
+                              | "scheduled"
+                              | "manual",
+                          })
+                        }
+                        className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                      >
+                        <option value="scheduled">
+                          Theo số lần dùng
+                        </option>
+                        <option value="manual">
+                          Nhập tổng số lượng
+                        </option>
+                      </select>
+                    </label>
+
+                    {item.quantity_mode === "scheduled" ? (
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="text-sm text-gray-700">
+                          Số đơn vị mỗi lần *
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            value={item.units_per_dose}
+                            onChange={(event) =>
+                              updatePrescription(index, {
+                                units_per_dose: event.target.value,
+                              })
+                            }
+                            required
+                            className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                          />
+                        </label>
+
+                        <label className="text-sm text-gray-700">
+                          Số lần mỗi ngày *
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={item.frequency_per_day}
+                            onChange={(event) =>
+                              updatePrescription(index, {
+                                frequency_per_day: event.target.value,
+                              })
+                            }
+                            required
+                            className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                          />
+                        </label>
+
+                        <label className="text-sm text-gray-700">
+                          Số ngày *
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={item.duration_days}
+                            onChange={(event) =>
+                              updatePrescription(index, {
+                                duration_days: event.target.value,
+                              })
+                            }
+                            required
+                            className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                          />
+                        </label>
+                      </div>
+                    ) : (
+                      <label className="block text-sm text-gray-700">
+                        Tổng số lượng *
+                        <input
+                          type="number"
+                          min="0.001"
+                          step="0.001"
+                          value={item.total_quantity}
+                          onChange={(event) =>
+                            updatePrescription(index, {
+                              total_quantity: event.target.value,
+                            })
+                          }
+                          required
+                          className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                        />
+                      </label>
+                    )}
+
+                    <label className="block text-sm text-gray-700">
+                      Hướng dẫn sử dụng
+                      <textarea
+                        value={item.instructions}
+                        onChange={(event) =>
+                          updatePrescription(index, {
+                            instructions: event.target.value,
+                          })
+                        }
+                        rows={2}
+                        className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2"
+                        placeholder="Hướng dẫn sử dụng"
+                      />
+                    </label>
+
+                    {!isValidPrescription(item) && (
+                      <p className="text-xs text-amber-700">
+                        Vui lòng nhập đầy đủ thông tin thuốc và số lượng hợp lệ.
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {prescriptionWarnings.length > 0 && (
+                <div
+                  role="alert"
+                  className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"
+                >
+                  {prescriptionWarnings.map((warning) => (
+                    <p key={warning}>• {warning}</p>
+                  ))}
+
+                  <p className="pt-1 text-xs">
+                    Số lượng kê đơn chưa được trừ khỏi kho.
+                  </p>
+                </div>
+              )}
+
               {medicalRecordMutation.isError && (
                 <p role="alert" className="text-sm text-danger">{getEncounterErrorMessage(medicalRecordMutation.error)}</p>
               )}
               {medicalRecordMutation.isSuccess && <p role="status" className="text-sm text-success">Hồ sơ khám đã được lưu.</p>}
               <button
                 type="submit"
-                disabled={medicalRecordMutation.isPending || medicalRecordMutation.isSuccess || !diagnosis.trim()}
+                disabled={
+                  medicalRecordMutation.isPending ||
+                  !canWriteMedicalRecord ||
+                  !diagnosis.trim() ||
+                  (prescriptions.length > 0 &&
+                    (
+                      medicationsQuery.isLoading ||
+                      medicationsQuery.isError ||
+                      prescriptions.some((item) => !isValidPrescription(item))
+                    ))
+                }
                 className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {medicalRecordMutation.isPending ? "Đang lưu..." : medicalRecordMutation.isSuccess ? "Đã gửi hồ sơ" : "Lưu hồ sơ khám"}
+                {medicalRecordMutation.isPending
+                  ? "Đang lưu..."
+                  : currentRecord
+                    ? "Cập nhật hồ sơ khám"
+                    : "Lưu hồ sơ khám"}
               </button>
             </form>
           ) : null}

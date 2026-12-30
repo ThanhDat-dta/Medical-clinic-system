@@ -109,6 +109,67 @@ final class SmtpEmailProviderTest extends TestCase
         $this->assertSame([], $result['smtp_response']);
     }
 
+    public function testSanitizesAndLimitsSmtpResponse(): void
+    {
+        $response = [
+            ['code' => '250', 'message' => 'Accepted'],
+            ['code' => '550', 'message' => 'Sensitive recipient detail'],
+            ['code' => 'INVALID', 'message' => 'Malformed response'],
+            ['code' => '251', 'message' => 'Forwarded'],
+            ['code' => '252', 'message' => 'Cannot verify'],
+            ['code' => '253', 'message' => 'User detail'],
+            ['code' => '254', 'message' => 'Server detail'],
+            ['code' => '255', 'message' => 'Diagnostic detail'],
+            ['code' => '256', 'message' => 'Diagnostic detail'],
+            ['code' => '257', 'message' => 'Diagnostic detail'],
+            ['code' => '258', 'message' => 'Must be excluded by limit'],
+            ['code' => '250', 'message' => 'Final acceptance'],
+        ];
+
+        $transport = new ScriptedObservedTransport([
+            'mode' => 'sanitization',
+            'response' => $response,
+        ]);
+
+        TransportFactory::getRegistry()->set('default', $transport);
+
+        $result = (new SmtpEmailProvider())->sendAppointmentEmailDetailed(
+            'email_appointment_confirmation',
+            'patient.test@example.com',
+            $this->appointment(),
+            'test-event-sanitized'
+        );
+
+        $this->assertSame('accepted', $result['outcome']);
+
+        $this->assertSame(
+            [
+                ['code' => '250'],
+                ['code' => '550'],
+                ['code' => '251'],
+                ['code' => '252'],
+                ['code' => '253'],
+                ['code' => '254'],
+                ['code' => '255'],
+                ['code' => '256'],
+                ['code' => '257'],
+            ],
+            $result['smtp_response']
+        );
+
+        $this->assertCount(9, $result['smtp_response']);
+
+        $this->assertStringNotContainsString(
+            'Sensitive recipient detail',
+            json_encode($result['smtp_response'], JSON_THROW_ON_ERROR)
+        );
+
+        $this->assertStringNotContainsString(
+            'Must be excluded by limit',
+            json_encode($result['smtp_response'], JSON_THROW_ON_ERROR)
+        );
+    }
+
     private function appointment(): array
     {
         return [
@@ -149,6 +210,17 @@ final class ScriptedObservedTransport extends ObservedSmtpTransport
         $dataResponse->setAccessible(true);
 
         $dataStarted->setValue($this, true);
+
+        if ($mode === 'sanitization') {
+            $response = $this->getConfig('response');
+
+            $dataResponse->setValue(
+                $this,
+                is_array($response) ? $response : []
+            );
+
+            return [];
+        }
 
         if ($mode === 'accepted') {
             $dataResponse->setValue($this, [

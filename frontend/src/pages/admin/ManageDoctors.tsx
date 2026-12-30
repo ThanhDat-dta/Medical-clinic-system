@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Search, Stethoscope, UserRoundX } from "lucide-react";
 import { api } from "../../services/api";
-import { getApiErrorMessage, getApiErrorPayload } from "../../utils/apiError";
+import { getApiErrorMessage, getApiErrorPayload, getApiHttpStatus } from "../../utils/apiError";
 import type { Specialty } from "../../types";
 
 interface CreatedDoctorCredentials {
@@ -33,6 +33,11 @@ export default function ManageDoctors() {
   const [deactivatingDoctor, setDeactivatingDoctor] = useState<DoctorRow | null>(null);
   const [search, setSearch] = useState("");
   const [createdCredentials, setCreatedCredentials] = useState<CreatedDoctorCredentials | null>(null);
+  const [verificationPendingDoctorId, setVerificationPendingDoctorId] = useState<number | null>(null);
+  const [verificationPendingEmail, setVerificationPendingEmail] = useState<string | null>(null);
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
+  const [resendVerificationMessage, setResendVerificationMessage] = useState<string | null>(null);
+  const [resendVerificationError, setResendVerificationError] = useState<string | null>(null);
   const [form, setForm] = useState({
     display_name: "",
     email: "",
@@ -61,8 +66,12 @@ export default function ManageDoctors() {
     mutationFn: async (payload: Record<string, string | number | null | undefined>) =>
       (await api.post<{ credentials: CreatedDoctorCredentials }>("/admin/doctors", payload)).data,
     onSuccess: ({ credentials }) => {
-      refetch();
+      void refetch();
       setCreatedCredentials(credentials);
+      setVerificationPendingDoctorId(null);
+      setVerificationPendingEmail(null);
+      setResendVerificationMessage(null);
+      setResendVerificationError(null);
       setFormError(null);
       setForm({
         display_name: "",
@@ -77,15 +86,54 @@ export default function ManageDoctors() {
         specialty_tags: "",
       });
     },
-    onError: (error: unknown) => {
+    onError: (error: unknown, variables) => {
       const payload = getApiErrorPayload(error);
-      const status = payload?.status;
-      const message = getApiErrorMessage(error, "Không thể tạo bác sĩ. Vui lòng kiểm tra lại thông tin.");
-      setFormError(
-        status === 409
-          ? message ?? "Email hoặc số điện thoại đã tồn tại. Vui lòng dùng thông tin khác."
-          : message
+      const httpStatus = getApiHttpStatus(error);
+      const message = getApiErrorMessage(
+        error,
+        "Không thể tạo bác sĩ. Vui lòng kiểm tra lại thông tin.",
       );
+
+      const doctorId = payload?.doctor_id;
+
+      if (
+        httpStatus === 503 &&
+        payload?.verification_required === true &&
+        typeof doctorId === "number" &&
+        Number.isSafeInteger(doctorId) &&
+        doctorId > 0
+      ) {
+        const email = String(variables.email ?? "").trim();
+
+        setCreatedCredentials({
+          login: email,
+          temporary_password: String(variables.temporary_password ?? ""),
+        });
+        setVerificationPendingEmail(email);
+        setVerificationPendingDoctorId(doctorId);
+        setResendVerificationMessage(null);
+        setResendVerificationError(null);
+        setFormError(null);
+
+        // Bác sĩ đã được tạo; xóa dữ liệu form để tránh gửi lại nhầm.
+        setForm({
+          display_name: "",
+          email: "",
+          phone: "",
+          temporary_password: "",
+          license_number: "",
+          primary_specialty_id: "",
+          years_of_experience: "",
+          consultation_fee: "",
+          hospital_name: "",
+          specialty_tags: "",
+        });
+
+        void refetch();
+        return;
+      }
+
+      setFormError(message);
     },
   });
 
@@ -122,35 +170,90 @@ export default function ManageDoctors() {
     e.preventDefault();
     setFormError(null);
 
-    if (!form.email.trim() && !form.phone.trim()) {
-      setFormError("Vui lòng nhập email hoặc số điện thoại để bác sĩ đăng nhập.");
+    const displayName = form.display_name.trim();
+    const licenseNumber = form.license_number.trim();
+    const email = form.email.trim();
+    const phone = form.phone.trim();
+    const yearsText = form.years_of_experience.trim();
+    const feeText = form.consultation_fee.trim();
+
+    if (!displayName || displayName.length > 150) {
+      setFormError("Tên hiển thị không được để trống và tối đa 150 ký tự.");
       return;
     }
-    if (!form.primary_specialty_id) {
-      setFormError("Vui lòng chọn chuyên khoa.");
+    if (!licenseNumber || licenseNumber.length > 100) {
+      setFormError("Số chứng chỉ hành nghề không được để trống và tối đa 100 ký tự.");
+      return;
+    }
+    if (!email) {
+      setFormError("Vui lòng nhập email cho bác sĩ.");
+      return;
+    }
+    if (!form.primary_specialty_id || !/^[1-9]\d*$/.test(form.primary_specialty_id)) {
+      setFormError("Vui lòng chọn chuyên khoa hợp lệ.");
       return;
     }
     if (form.temporary_password.length < 8) {
       setFormError("Mật khẩu tạm phải có ít nhất 8 ký tự.");
       return;
     }
-    if (form.phone && !/^0[0-9]{9,10}$/.test(form.phone.trim())) {
+    if (phone && !/^0[0-9]{9,10}$/.test(phone)) {
       setFormError("Số điện thoại phải gồm 10 hoặc 11 chữ số và bắt đầu bằng 0.");
+      return;
+    }
+    if (yearsText && (!/^\d+$/.test(yearsText) || Number(yearsText) > 32767)) {
+      setFormError("Số năm kinh nghiệm phải là số nguyên từ 0 đến 32767.");
+      return;
+    }
+    if (feeText && !/^\d{1,10}(?:\.\d{1,2})?$/.test(feeText)) {
+      setFormError("Phí khám phải là số không âm, tối đa 10 chữ số phần nguyên và 2 chữ số thập phân.");
       return;
     }
 
     addMutation.mutate({
-      display_name: form.display_name,
-      email: form.email || null,
-      phone: form.phone || null,
-      temporary_password: form.temporary_password || undefined,
-      license_number: form.license_number,
-      primary_specialty_id: form.primary_specialty_id || undefined,
-      years_of_experience: form.years_of_experience ? parseInt(form.years_of_experience, 10) : undefined,
-      consultation_fee: form.consultation_fee ? parseInt(form.consultation_fee, 10) : undefined,
-      hospital_name: form.hospital_name || undefined,
-      specialty_tags: form.specialty_tags || undefined,
+      display_name: displayName,
+      email,
+      phone: phone || null,
+      temporary_password: form.temporary_password,
+      license_number: licenseNumber,
+      primary_specialty_id: Number(form.primary_specialty_id),
+      years_of_experience: yearsText ? Number(yearsText) : undefined,
+      consultation_fee: feeText || undefined,
+      hospital_name: form.hospital_name.trim() || undefined,
+      specialty_tags: form.specialty_tags.trim() || undefined,
     });
+  }
+
+  async function handleResendVerification() {
+    const email = verificationPendingEmail;
+
+    if (!email || isResendingVerification) {
+      return;
+    }
+
+    setIsResendingVerification(true);
+    setResendVerificationMessage(null);
+    setResendVerificationError(null);
+
+    try {
+      const response = await api.post("/auth/resend-email-verification", {
+        email,
+      });
+
+      setResendVerificationMessage(
+        response.data?.message ??
+          "Yêu cầu đã được xử lý. Vui lòng kiểm tra hộp thư."
+      );
+    } catch (error: unknown) {
+      setResendVerificationError(
+        getApiErrorMessage(
+          error,
+          "Không thể xử lý yêu cầu gửi lại email. Vui lòng thử lại sau."
+        )
+      );
+    } finally {
+      setIsResendingVerification(false);
+    }
   }
 
   function openEdit(doctor: DoctorRow) {
@@ -192,6 +295,36 @@ export default function ManageDoctors() {
     });
   }
 
+  function closeAddModal() {
+    if (addMutation.isPending || isResendingVerification) {
+      return;
+    }
+
+    addMutation.reset();
+
+    setShowAdd(false);
+    setCreatedCredentials(null);
+    setVerificationPendingDoctorId(null);
+    setVerificationPendingEmail(null);
+    setIsResendingVerification(false);
+    setResendVerificationMessage(null);
+    setResendVerificationError(null);
+    setFormError(null);
+
+    setForm({
+      display_name: "",
+      email: "",
+      phone: "",
+      temporary_password: "",
+      license_number: "",
+      primary_specialty_id: "",
+      years_of_experience: "",
+      consultation_fee: "",
+      hospital_name: "",
+      specialty_tags: "",
+    });
+  }
+
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -199,7 +332,36 @@ export default function ManageDoctors() {
           <h1 className="text-xl font-bold text-gray-900 dark:text-white">Quản lý bác sĩ</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400">Tạo và quản lý tài khoản bác sĩ trong hệ thống</p>
         </div>
-        <button onClick={() => { setFormError(null); setCreatedCredentials(null); setShowAdd(true); }} className="inline-flex items-center gap-2 bg-primary hover:bg-primary/90 text-white text-sm font-medium px-4 py-2.5 rounded-lg">
+        <button
+          type="button"
+          onClick={() => {
+            addMutation.reset();
+
+            setFormError(null);
+            setCreatedCredentials(null);
+            setVerificationPendingDoctorId(null);
+            setVerificationPendingEmail(null);
+            setIsResendingVerification(false);
+            setResendVerificationMessage(null);
+            setResendVerificationError(null);
+
+            setForm({
+              display_name: "",
+              email: "",
+              phone: "",
+              temporary_password: "",
+              license_number: "",
+              primary_specialty_id: "",
+              years_of_experience: "",
+              consultation_fee: "",
+              hospital_name: "",
+              specialty_tags: "",
+            });
+
+            setShowAdd(true);
+          }}
+          className="inline-flex items-center gap-2 bg-primary hover:bg-primary/90 text-white text-sm font-medium px-4 py-2.5 rounded-lg"
+        >
           <Plus className="w-4 h-4" /> Thêm bác sĩ
         </button>
       </div>
@@ -296,8 +458,14 @@ export default function ManageDoctors() {
 
       {showAdd && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div className="absolute inset-0 bg-black/40" onClick={() => { setShowAdd(false); setCreatedCredentials(null); }} />
-          {createdCredentials ? (
+          <button
+            type="button"
+            aria-label="Đóng cửa sổ thêm bác sĩ"
+            className="absolute inset-0 bg-black/40"
+            disabled={addMutation.isPending || isResendingVerification}
+            onClick={closeAddModal}
+          />
+          {createdCredentials && verificationPendingDoctorId === null ? (
             <div className="relative bg-white rounded-xl p-6 w-[560px] max-w-[calc(100%-2rem)] z-10">
               <h3 className="text-lg font-semibold mb-2">Đã tạo tài khoản bác sĩ</h3>
               <p className="text-sm text-gray-600 mb-4">Gửi thông tin đăng nhập này cho bác sĩ. Mật khẩu chỉ hiển thị ở lần này.</p>
@@ -305,26 +473,127 @@ export default function ManageDoctors() {
                 <p><span className="text-gray-500">Tên đăng nhập:</span> <strong className="select-all">{createdCredentials.login}</strong></p>
                 <p><span className="text-gray-500">Mật khẩu tạm:</span> <strong className="select-all">{createdCredentials.temporary_password}</strong></p>
               </div>
-              <p className="mt-3 text-xs text-amber-700">Nhắc bác sĩ đổi mật khẩu ngay sau lần đăng nhập đầu tiên.</p>
+              <p className="mt-3 text-xs text-amber-700">Hãy bàn giao mật khẩu tạm qua kênh an toàn. Thông tin này sẽ không hiển thị lại sau khi đóng cửa sổ.</p>
               <div className="mt-5 flex justify-end">
-                <button type="button" onClick={() => { setShowAdd(false); setCreatedCredentials(null); }} className="px-4 py-2 rounded bg-primary text-white">Đã lưu thông tin</button>
+                <button
+                  type="button"
+                  onClick={closeAddModal}
+                  className="px-4 py-2 rounded bg-primary text-white"
+                >
+                  Đã lưu thông tin
+                </button>
+              </div>
+            </div>
+          ) : verificationPendingDoctorId !== null ? (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="verification-pending-title"
+              className="relative z-10 w-[560px] max-w-[calc(100%-2rem)] rounded-xl bg-white p-6"
+            >
+              <h3
+                id="verification-pending-title"
+                className="mb-2 text-lg font-semibold"
+              >
+                Đã tạo bác sĩ nhưng chưa gửi được email xác thực
+              </h3>
+
+              <p role="alert" className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                Tài khoản bác sĩ đã được tạo nhưng email xác minh chưa được gửi thành công.
+                Không tạo lại tài khoản này.
+              </p>
+
+              <p className="text-sm text-gray-600">
+                Mã bác sĩ: <strong>{verificationPendingDoctorId}</strong>
+              </p>
+
+              {createdCredentials && (
+                <div className="mt-3 space-y-2 rounded-lg bg-gray-50 p-4 text-sm">
+                  <p>
+                    <span className="text-gray-500">Tên đăng nhập:</span>{" "}
+                    <strong className="select-all">{createdCredentials.login}</strong>
+                  </p>
+                  <p>
+                    <span className="text-gray-500">Mật khẩu tạm:</span>{" "}
+                    <strong className="select-all">{createdCredentials.temporary_password}</strong>
+                  </p>
+                  <p className="text-xs text-amber-700">
+                    Hãy lưu thông tin này trước khi đóng cửa sổ. Mật khẩu chỉ hiển thị một lần.
+                  </p>
+                </div>
+              )}
+
+              {resendVerificationMessage && (
+                <p role="status" className="mt-3 rounded-lg bg-blue-50 p-3 text-sm text-blue-800">
+                  {resendVerificationMessage}
+                  <br />
+                  Vui lòng kiểm tra hộp thư và thư mục spam. Nếu chưa nhận được mã, hãy đợi ít nhất một phút trước khi yêu cầu gửi lại.
+                </p>
+              )}
+
+              {resendVerificationError && (
+                <p role="alert" className="mt-3 rounded-lg bg-danger/10 p-3 text-sm text-danger">
+                  {resendVerificationError}
+                </p>
+              )}
+
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isResendingVerification || !verificationPendingEmail}
+                  onClick={() => void handleResendVerification()}
+                  className="rounded border border-primary px-4 py-2 text-primary disabled:opacity-60"
+                >
+                  {isResendingVerification ? "Đang xử lý..." : "Gửi lại email xác thực"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isResendingVerification}
+                  onClick={closeAddModal}
+                  className="rounded bg-primary px-4 py-2 text-white disabled:opacity-60"
+                >
+                  Đóng
+                </button>
               </div>
             </div>
           ) : (
           <form onSubmit={handleSubmit} className="relative bg-white rounded-xl p-6 w-[720px] max-w-[calc(100%-2rem)] z-10">
             <h3 className="text-lg font-semibold mb-4">Thêm bác sĩ &amp; tạo tài khoản</h3>
-            {formError && <p className="mb-3 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{formError}</p>}
+            {formError && (
+              <p
+                role="alert"
+                className="mb-3 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger"
+              >
+                {formError}
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <label className="text-sm text-gray-700">Tên hiển thị <span className="text-danger">*</span>
                 <input required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="Nguyễn Văn A" className="mt-1 w-full border p-2 rounded" />
               </label>
-              <label className="text-sm text-gray-700">Email (không bắt buộc)
-                <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="Nhập email hoặc dùng ô điện thoại" className="mt-1 w-full border p-2 rounded" />
+              <label className="text-sm text-gray-700">
+                Email <span className="text-danger">*</span>
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  placeholder="Nhập email của bác sĩ"
+                  className="mt-1 w-full border p-2 rounded"
+                />
               </label>
-              <label className="text-sm text-gray-700">Số điện thoại (không bắt buộc)
-                <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="Nhập số điện thoại nếu không dùng email" className="mt-1 w-full border p-2 rounded" />
+              <label className="text-sm text-gray-700">
+                Số điện thoại (không bắt buộc)
+                <input
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  placeholder="Nhập số điện thoại bổ sung"
+                  className="mt-1 w-full border p-2 rounded"
+                />
               </label>
-              <p className="col-span-2 -mt-1 text-xs text-gray-500">* Cần nhập ít nhất email hoặc số điện thoại. Thông tin đăng nhập sẽ hiển thị một lần sau khi tạo.</p>
+              <p className="col-span-2 -mt-1 text-xs text-gray-500">* Email dùng để xác minh tài khoản. Thông tin đăng nhập chỉ hiển thị một lần sau khi tạo.</p>
               <label className="text-sm text-gray-700">Mật khẩu tạm <span className="text-danger">*</span>
                 <input type="password" autoComplete="new-password" required minLength={8} value={form.temporary_password} onChange={(e) => setForm({ ...form, temporary_password: e.target.value })} placeholder="Ít nhất 8 ký tự" className="mt-1 w-full border p-2 rounded" />
               </label>
@@ -340,14 +609,32 @@ export default function ManageDoctors() {
               </select>
               </label>
               <label className="text-sm text-gray-700">Số năm kinh nghiệm
-                <input type="number" min="0" value={form.years_of_experience} onChange={(e) => setForm({ ...form, years_of_experience: e.target.value })} placeholder="0" className="mt-1 w-full border p-2 rounded" />
+                <input type="number" min="0" max="32767" step="1" value={form.years_of_experience} onChange={(e) => setForm({ ...form, years_of_experience: e.target.value })} placeholder="0" className="mt-1 w-full border p-2 rounded" />
               </label>
-              <input value={form.consultation_fee} onChange={(e) => setForm({ ...form, consultation_fee: e.target.value })} placeholder="Phí khám (VND)" className="border p-2 rounded" />
+              <label className="text-sm text-gray-700">Phí khám (VND)
+                <input
+                  type="number"
+                  min="0"
+                  max="9999999999.99"
+                  step="0.01"
+                  value={form.consultation_fee}
+                  onChange={(e) => setForm({ ...form, consultation_fee: e.target.value })}
+                  placeholder="300000"
+                  className="border p-2 rounded"
+                />
+              </label>
               <input value={form.hospital_name} onChange={(e) => setForm({ ...form, hospital_name: e.target.value })} placeholder="Tên cơ sở" className="border p-2 rounded col-span-2" />
               <input value={form.specialty_tags} onChange={(e) => setForm({ ...form, specialty_tags: e.target.value })} placeholder="Tags chuyên môn, cách nhau bởi dấu phẩy" className="border p-2 rounded col-span-2" />
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 rounded border">Hủy</button>
+              <button
+                type="button"
+                disabled={addMutation.isPending}
+                onClick={closeAddModal}
+                className="px-4 py-2 rounded border disabled:opacity-60"
+              >
+                Hủy
+              </button>
               <button type="submit" disabled={addMutation.isPending} className="px-4 py-2 bg-primary text-white rounded disabled:opacity-60">
                 {addMutation.isPending ? "Đang tạo..." : "Tạo"}
               </button>

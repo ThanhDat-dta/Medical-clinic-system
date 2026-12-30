@@ -144,7 +144,7 @@ describe("Doctor queue integration", () => {
   it("lists the assigned clinic queue and opens the scoped encounter after explicit acceptance", async () => {
     renderPage();
 
-    expect(await screen.findByText(/#31 · Synthetic patient/)).toBeInTheDocument();
+    expect(await screen.findByText(/Số thứ tự 31 · Synthetic patient/)).toBeInTheDocument();
     expect(screen.getByText(/Phòng Synthetic room 2/)).toBeInTheDocument();
     const acceptButton = await screen.findByRole("button", { name: "Tiếp nhận" });
     await waitFor(() => expect(acceptButton).toBeEnabled());
@@ -190,13 +190,13 @@ describe("Doctor queue integration", () => {
     });
     renderPage();
 
-    expect(await screen.findByText(/#31 · Synthetic patient/)).toBeInTheDocument();
+    expect(await screen.findByText(/Số thứ tự 31 · Synthetic patient/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Làm mới" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Đang giữ dữ liệu hàng đợi đã tải trước đó; không thể tiếp nhận lượt cho đến khi xác minh tải mới thành công."
     );
-    expect(screen.queryByText(/#31 · Synthetic patient/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Số thứ tự 31 · Synthetic patient/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Tiếp nhận" })).not.toBeInTheDocument();
     expect(postWithStableIdempotencyKey).not.toHaveBeenCalled();
   });
@@ -304,10 +304,10 @@ describe("Doctor queue integration", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Tiếp nhận" }));
 
-    expect(await screen.findByText(/Encounter #901 đã được xác nhận bởi API/)).toBeInTheDocument();
+    expect(await screen.findByText(/Tiếp nhận bệnh nhân thành công/)).toBeInTheDocument();
     expect(await screen.findByText(/Không thể tải mới hàng đợi sau thao tác/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tiếp nhận lượt đã gọi tiếp theo" })).toBeDisabled();
-    expect(screen.queryByText(/Không thể tiếp nhận Queue Entry/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Không thể tiếp nhận bệnh nhân/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Tôi đã xác minh/ })).not.toBeInTheDocument();
     expect(postWithStableIdempotencyKey).toHaveBeenCalledTimes(1);
   });

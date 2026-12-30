@@ -211,6 +211,7 @@ export default function AdminSchedules() {
   }
 
   function startEditing(schedule: DoctorScheduleRule) {
+    if (!isAdmin) return;
     setEditingScheduleId(schedule.id);
     setForm({
       doctor_id: String(schedule.doctor_id ?? schedule.doctor?.id ?? ""),
@@ -234,12 +235,14 @@ export default function AdminSchedules() {
   }
 
   function saveSchedule() {
+    if (!isAdmin) return;
     if (saveLock.current || saveMutation.isPending || !form.doctor_id || form.days_of_week.length === 0) return;
     saveLock.current = true;
     saveMutation.mutate(undefined, { onSettled: () => { saveLock.current = false; } });
   }
 
   function deleteSchedule(scheduleId: number) {
+    if (!isAdmin) return;
     if (deleteLock.current || deleteMutation.isPending) return;
     deleteLock.current = true;
     deleteMutation.mutate(scheduleId, { onSettled: () => { deleteLock.current = false; } });
@@ -265,14 +268,16 @@ export default function AdminSchedules() {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h1 className="font-display text-2xl font-medium text-gray-900">Khung giờ bác sĩ</h1>
-          <p className="text-sm text-gray-500 mt-1">Lịch cố định tự lặp theo tuần. Lễ tân và quản trị viên có thể quản lý khung giờ; chỉ quản trị viên được xử lý ngoại lệ.</p>
+          <p className="text-sm text-gray-500 mt-1">Lịch cố định tự lặp theo tuần. Lễ tân và quản trị viên có thể xem khung giờ; chỉ quản trị viên được thêm, sửa, xóa và xử lý ngoại lệ.</p>
         </div>
-        <button onClick={() => {
-          if (formOpen) closeForm();
-          else setFormOpen(true);
-        }} className="flex items-center gap-2 bg-primary text-white rounded-lg px-4 py-2 text-sm font-medium">
-          {formOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {formOpen ? "Đóng" : "Thêm khung giờ"}
-        </button>
+        {isAdmin && (
+          <button onClick={() => {
+            if (formOpen) closeForm();
+            else setFormOpen(true);
+          }} className="flex items-center gap-2 bg-primary text-white rounded-lg px-4 py-2 text-sm font-medium">
+            {formOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />} {formOpen ? "Đóng" : "Thêm khung giờ"}
+          </button>
+        )}
       </div>
 
       <section aria-label="Bộ lọc lịch làm việc" className="grid gap-3 rounded-2xl border border-gray-100 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -340,7 +345,7 @@ export default function AdminSchedules() {
         </p>
       )}
 
-      {formOpen && (
+      {isAdmin && formOpen && (
         <div className="bg-white rounded-2xl border border-gray-100 p-5 space-y-4">
           {mutationError && (
             <p role="alert" className="text-sm text-danger bg-danger/10 rounded-lg px-3 py-2">
@@ -491,16 +496,16 @@ export default function AdminSchedules() {
                                     <p className="text-xs font-semibold text-primary">{schedule.start_time.slice(0, 5)} - {schedule.end_time.slice(0, 5)}</p>
                                     <p className="text-[10px] text-gray-500 mt-1">{schedule.slot_duration_minutes ?? 20} phút / {schedule.max_capacity_percent ?? 90}%</p>
                                     <p className="text-[10px] text-gray-500">{schedule.room || "Chưa phân phòng"} · Đang áp dụng</p>
-                                    <button type="button" onClick={() => startEditing(schedule)} className="mt-1.5 mr-3 inline-flex items-center gap-1 text-[10px] text-primary hover:underline">
+                                    {isAdmin && (<button type="button" onClick={() => startEditing(schedule)} className="mt-1.5 mr-3 inline-flex items-center gap-1 text-[10px] text-primary hover:underline">
                                       <Pencil className="w-3 h-3" /> Sửa
-                                    </button>
-                                    <button type="button" onClick={() => {
+                                    </button>)}
+                                    {isAdmin && (<button type="button" onClick={() => {
                                       if (window.confirm("Bạn có chắc muốn xóa quy tắc lịch này? Khung giờ sẽ không còn xuất hiện khi đặt lịch.")) {
                                         deleteSchedule(schedule.id);
                                       }
                                     }} disabled={deleteMutation.isPending} className="mt-1.5 inline-flex items-center gap-1 text-[10px] text-danger hover:underline disabled:opacity-50">
                                       <Trash2 className="w-3 h-3" /> Xóa
-                                    </button>
+                                    </button>)}
                                   </div>
                                 ))}
                                 {daySchedules.length === 0 && <span className="text-xs text-gray-300">—</span>}

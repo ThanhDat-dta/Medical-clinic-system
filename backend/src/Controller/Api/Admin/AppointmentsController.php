@@ -36,7 +36,7 @@ class AppointmentsController extends AppController
     public function index()
     {
         $query = $this->fetchTable('Appointments')->find()
-            ->contain(['Patients', 'Doctors.DoctorProfiles', 'Specialties'])
+            ->contain(['Patients', 'Doctors.DoctorProfiles', 'Doctors.Specialties', 'Specialties'])
             ->order(['scheduled_at' => 'DESC']);
 
         $status = $this->request->getQuery('status');

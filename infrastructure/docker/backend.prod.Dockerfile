@@ -1,10 +1,10 @@
 FROM php:8.3-apache AS php-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq-dev libzip-dev libicu-dev libpng-dev libjpeg-dev libfreetype6-dev libwebp-dev unzip curl \
+    libpq-dev libzip-dev libicu-dev libpng-dev libjpeg-dev libfreetype6-dev libwebp-dev libonig-dev unzip curl \
     && docker-php-ext-configure intl \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
-    && docker-php-ext-install pdo pdo_pgsql zip intl gd \
+    && docker-php-ext-install pdo pdo_pgsql zip intl gd mbstring \
     && a2enmod rewrite headers \
     && rm -rf /var/lib/apt/lists/*
 

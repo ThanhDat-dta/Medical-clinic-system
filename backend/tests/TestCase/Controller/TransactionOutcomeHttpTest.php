@@ -76,6 +76,95 @@ final class TransactionOutcomeHttpTest extends TestCase
         $this->assertUncertainOutcomeResponse($controller, Outcome::BEGIN_FAILED);
     }
 
+    public function testAdminCheckInMapsActiveIntakeConflictTo409(): void
+    {
+        $service = $this->createMock(ClinicOperationsGateway::class);
+
+        $service->expects(self::once())
+            ->method('checkInAppointment')
+            ->with(74, 12, 'synthetic-idempotency-key', self::anything(), null, null)
+            ->willThrowException(new Outcome(
+                Outcome::ROLLED_BACK,
+                'PATIENT_HAS_ACTIVE_INTAKE',
+                new RuntimeException('PATIENT_HAS_ACTIVE_INTAKE')
+            ));
+
+        $service->expects(self::never())->method('queueEntry');
+
+        $controller = new AdminClinicOperationsController($this->request('checkIn', [
+            'appointment_id' => 74,
+        ]));
+
+        $this->authenticate($controller, 'admin');
+
+        $this->setPrivateProperty(
+            $controller,
+            AdminClinicOperationsController::class,
+            'operations',
+            $service
+        );
+
+        $controller->checkIn();
+
+        $body = $this->renderBody($controller, $status);
+
+        self::assertSame(409, $status);
+        self::assertSame([
+            'error' => 'Bệnh nhân đã có lượt tiếp nhận khác đang hoạt động.',
+        ], $body);
+    }
+
+    public function testAdminWalkInMapsActiveIntakeConflictTo409(): void
+    {
+        $service = $this->createMock(ClinicOperationsGateway::class);
+
+        $service->expects(self::once())
+            ->method('createWalkIn')
+            ->with(
+                [
+                    'patient_id' => 30,
+                    'doctor_id' => 6,
+                    'doctor_schedule_id' => null,
+                ],
+                12,
+                'synthetic-idempotency-key',
+                self::anything()
+            )
+            ->willThrowException(new Outcome(
+                Outcome::ROLLED_BACK,
+                'PATIENT_HAS_ACTIVE_INTAKE',
+                new RuntimeException('PATIENT_HAS_ACTIVE_INTAKE')
+            ));
+
+        $service->expects(self::never())->method('queueEntry');
+
+        $controller = new AdminClinicOperationsController(
+            $this->request('walkIn', [
+                'patient_id' => 30,
+                'doctor_id' => 6,
+                'doctor_schedule_id' => null,
+            ])
+        );
+
+        $this->authenticate($controller, 'admin');
+
+        $this->setPrivateProperty(
+            $controller,
+            AdminClinicOperationsController::class,
+            'operations',
+            $service
+        );
+
+        $controller->walkIn();
+
+        $body = $this->renderBody($controller, $status);
+
+        self::assertSame(409, $status);
+        self::assertSame([
+            'error' => 'Bệnh nhân đã có lượt tiếp nhận khác đang hoạt động.',
+        ], $body);
+    }
+
     public function testAdminCheckInReturnsTheSameDeferredDecisionOnReplay(): void
     {
         $service = $this->createMock(ClinicOperationsGateway::class);
@@ -153,7 +242,7 @@ final class TransactionOutcomeHttpTest extends TestCase
         (new ReflectionMethod($controllerClass, 'operationError'))->invoke($controller, $exception);
 
         $body = $this->assertUncertainOutcomeResponse($controller, Outcome::ROLLED_BACK);
-        self::assertSame('Không thể bắt đầu giao dịch; giao dịch đã được hủy.', $body['error']);
+        self::assertSame('Giao dịch đã được hủy.', $body['error']);
     }
 
     public static function clinicUncertainOutcomes(): array
@@ -776,7 +865,7 @@ final class TransactionOutcomeHttpTest extends TestCase
         $expectedOutcome = $scenario === 'rolled_back_begin' ? Outcome::ROLLED_BACK : $scenario;
         $body = $this->assertUncertainOutcomeResponse($controller, $expectedOutcome);
         if ($scenario === 'rolled_back_begin') {
-            self::assertSame('Không thể bắt đầu giao dịch; giao dịch đã được hủy.', $body['error']);
+            self::assertSame('Giao dịch đã được hủy.', $body['error']);
         }
     }
 

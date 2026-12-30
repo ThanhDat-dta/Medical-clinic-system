@@ -1,0 +1,107 @@
+services:
+  postgres:
+    ports: !override []
+
+  redis:
+    ports: !override []
+
+  backend:
+    env_file: !override
+      - ./.env.phase1-test
+    ports: !override []
+
+  queue_worker:
+    profiles: !override ["manual"]
+    env_file: !override
+      - ./.env.phase1-test
+
+  queue_scheduler:
+    profiles: !override ["manual"]
+    env_file: !override
+      - ./.env.phase1-test
+
+  frontend:
+    ports: !override []
+
+  reverse_proxy:
+    profiles: !override ["manual"]
+
+  demo_gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat > /tmp/nginx.conf <<'NGINX'
+        pid /tmp/nginx.pid;
+        events {
+          worker_connections 1024;
+        }
+        http {
+          include /etc/nginx/mime.types;
+          default_type application/octet-stream;
+          access_log /dev/stdout;
+          error_log /dev/stderr warn;
+
+          server {
+            listen 8081;
+
+            location /clinic-phase1-demo/ {
+              proxy_pass http://silo:9000;
+              proxy_set_header Host $$http_host;
+              proxy_set_header X-Real-IP $$remote_addr;
+              proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $$scheme;
+            }
+
+            location /api/ {
+              proxy_pass http://backend:8080/api/;
+              proxy_set_header Host $$host;
+              proxy_set_header X-Real-IP $$remote_addr;
+              proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $$scheme;
+            }
+
+            location /health {
+              proxy_pass http://backend:8080/health;
+              proxy_set_header Host $$host;
+            }
+
+            location / {
+              proxy_pass http://frontend:8080;
+              proxy_set_header Host $$host;
+            }
+          }
+        }
+        NGINX
+        exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+    ports:
+      - "127.0.0.1:18081:8081"
+    networks:
+      - edge
+      - backend
+  silo:
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${STORAGE_ACCESS_KEY:?Storage access key required}
+      MINIO_ROOT_PASSWORD: ${STORAGE_SECRET_KEY:?Storage secret required}
+      MINIO_KMS_SECRET_KEY: ${MINIO_KMS_SECRET_KEY:?KMS secret required}
+    volumes:
+      - silo_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+volumes:
+  silo_data:

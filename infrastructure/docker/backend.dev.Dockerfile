@@ -13,6 +13,9 @@ RUN printf 'upload_max_filesize=32M\npost_max_size=35M\nmemory_limit=256M\n' > /
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 WORKDIR /var/www/html
+
+RUN install -d -o www-data -g www-data -m 0700 /var/www/private-files
+
 COPY . .
 RUN mkdir -p logs \
     && chown -R www-data:www-data logs \

@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16.15
+    container_name: mcs-queue-it-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - queue_it_pgdata:/var/lib/postgresql/data
+    networks:
+      - queue_it
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: "no"
+
+  mailpit:
+    image: axllent/mailpit:v1.22
+    container_name: mcs-queue-it-mailpit
+    networks:
+      queue_it:
+        aliases:
+          - mcs-phase1-notification-mailpit
+    restart: "no"
+
+volumes:
+  queue_it_pgdata:
+    name: mcs_queue_it_pgdata
+
+networks:
+  queue_it:
+    name: mcs_queue_it_net
+    internal: true

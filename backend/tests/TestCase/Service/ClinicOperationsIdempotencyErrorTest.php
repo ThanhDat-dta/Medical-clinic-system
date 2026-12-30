@@ -88,7 +88,25 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
         }
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
+
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $statements = [$insert, $select, $update];
         $executeCalls = 0;
         $connection->expects(self::exactly(3))->method('execute')
@@ -181,7 +199,25 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
         $update->method('rowCount')->willReturn(1);
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
+
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $connection->expects(self::exactly(5))->method('execute')
             ->willReturnOnConsecutiveCalls($insert, $initialRow, $update, $existing, $replayRow);
         $table = $this->createStub(Table::class);
@@ -238,7 +274,25 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
         $queries = [];
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
+
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $connection->expects(self::exactly(5))->method('execute')->willReturnCallback(
             function (string $sql, array $params = []) use (&$row, &$queries): StatementInterface {
                 $queries[] = $sql;
@@ -367,7 +421,25 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
         ]);
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
+
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $connection->expects(self::exactly(2))->method('execute')
             ->willReturnOnConsecutiveCalls($insert, $select);
         $table = $this->createStub(Table::class);
@@ -447,7 +519,25 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
         ]);
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
+
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $connection->expects(self::exactly(2))->method('execute')
             ->willReturnOnConsecutiveCalls($insert, $select);
         $table = $this->createStub(Table::class);
@@ -504,7 +594,25 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
         ]);
         $connection = $this->createMock(Connection::class);
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
+
+        $connection->method('begin')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->beginTransaction();
+            });
+
+        $connection->method('commit')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->commitTransaction();
+            });
+
+        $connection->method('rollback')
+            ->willReturnCallback(static function () use ($driver): bool {
+                return $driver->rollbackTransaction();
+            });
         $connection->expects(self::exactly(2))->method('execute')
             ->willReturnOnConsecutiveCalls($insert, $select);
         $table = $this->createStub(Table::class);
@@ -559,7 +667,10 @@ final class ClinicOperationsIdempotencyErrorTest extends TestCase
             return true;
         });
         $connection->method('getWriteDriver')->willReturn($driver);
-        $connection->method('inTransaction')->willReturn(false);
+        $connection->method('inTransaction')
+            ->willReturnCallback(static function () use (&$active): bool {
+                return $active;
+            });
         $connection->method('begin')->willReturnCallback(static function () use (&$active): void {
             $active = true;
         });

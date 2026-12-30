@@ -370,8 +370,7 @@ class AppointmentService
 
     /**
      * Đặt lịch khám mới. Nếu slot đã bị người khác giữ, ném RuntimeException để
-     * Controller gợi ý slot trống khác hoặc bác sĩ cùng chuyên khoa (không tự
-     * động đưa vào waitlist ở đây — waitlist xử lý riêng qua WaitlistService).
+     * Controller gợi ý slot trống khác hoặc bác sĩ cùng chuyên khoa
      */
     public function bookAppointment(
         array $data,
@@ -897,8 +896,8 @@ class AppointmentService
 
 
     /**
-     * T?m gi? tr?ng c?a b?c s? ??ch trong m?t ng?y.
-     * Nh?n vi?n c? th? h? tr? ??t n?i b? khi online booking ?ang t?t.
+     * Tìm giờ trống của bác sĩ đích trong một ngày.
+     * Nhân viên có thể hỗ trợ đặt nội bộ khi online booking đang tắt.
      */
     public function getDoctorTransferSlots(
         int $appointmentId,
@@ -944,8 +943,8 @@ class AppointmentService
     }
 
     /**
-     * Chuy?n l?ch sang b?c s? kh?c. Vi?c ??i b?c s?, ca l?m, gi? v? ph?ng
-     * c?ng audit log ???c th?c hi?n trong m?t transaction.
+     * Chuyển lịch sang bác sĩ khác. Việc đổi bác sĩ, ca làm, giờ và phòng
+     * cùng audit log được thực hiện trong một transaction.
      */
     public function transferAppointmentDoctor(
         int $appointmentId,

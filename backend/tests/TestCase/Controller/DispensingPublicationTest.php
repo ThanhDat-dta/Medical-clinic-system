@@ -51,7 +51,25 @@ final class DispensingPublicationTest extends TestCase
         $query->method('all')->willReturn($results);
         $table = $this->createStub(Table::class);
         $table->method('find')->willReturn($query);
-        $controller = $this->controller(['Prescriptions' => $table]);
+
+        // prescriptionContainments() cần MedicalRecords để kiểm tra schema.
+        $schema = $this->createStub(
+            \Cake\Database\Schema\CollectionInterface::class
+        );
+        $schema->method('listTables')->willReturn([]);
+
+        $medicalRecordsConnection = $this->createStub(Connection::class);
+        $medicalRecordsConnection->method('getSchemaCollection')
+            ->willReturn($schema);
+
+        $medicalRecords = $this->createStub(Table::class);
+        $medicalRecords->method('getConnection')
+            ->willReturn($medicalRecordsConnection);
+
+        $controller = $this->controller([
+            'Prescriptions' => $table,
+            'MedicalRecords' => $medicalRecords,
+        ]);
         $controller->$action();
         self::assertSame([], $controller->viewBuilder()->getVar('prescriptions'));
     }

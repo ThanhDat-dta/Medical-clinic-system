@@ -280,7 +280,7 @@ export default function AdminAppointments() {
                   </td>
                   <td className="px-4 py-3">
                     <p className="text-gray-700">{a.doctor?.doctor_profile?.display_name}</p>
-                    <p className="text-xs text-gray-400">{a.specialty?.name}</p>
+                    <p className="text-xs text-gray-400">{a.doctor?.specialty?.name ?? a.specialty?.name}</p>
                   </td>
                   <td className="px-4 py-3 text-gray-700">
                     {formatAppointmentDate(a.scheduled_at, "dd/MM/yyyy")}

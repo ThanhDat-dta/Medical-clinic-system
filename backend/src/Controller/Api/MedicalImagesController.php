@@ -170,6 +170,75 @@ class MedicalImagesController extends AppController
         ]);
     }
 
+    public function content($id)
+    {
+        $image = $this->fetchTable('MedicalImages')->get($id);
+
+        $allowed = $this->canAccessImage($image);
+        $this->logSensitiveAccess(
+            'download_medical_image',
+            'MedicalImage',
+            (int)$image->id,
+            $allowed
+        );
+
+        if (!$allowed) {
+            return $this->respondError(
+                'Bạn không có quyền xem tệp y tế này.',
+                403
+            );
+        }
+
+        $maxSizeMb = (int)Configure::read('Storage.maxFileSizeMb', 30);
+        $maxBytes = min($maxSizeMb, 30) * 1024 * 1024;
+
+        if ($maxBytes < 1) {
+            return $this->respondError(
+                'Cấu hình giới hạn file không hợp lệ.',
+                503
+            );
+        }
+
+        try {
+            $file = (new PrivateFileStorageService())->read(
+                (string)$image->storage_key,
+                [
+                    'image/jpeg',
+                    'image/png',
+                    'image/gif',
+                    'image/webp',
+                    'application/pdf',
+                ],
+                $maxBytes
+            );
+        } catch (\Throwable $exception) {
+            \Cake\Log\Log::error(
+                'Unable to read medical image: ' . $exception->getMessage()
+            );
+
+            return $this->respondError(
+                'Không thể đọc tệp y tế.',
+                500
+            );
+        }
+
+        $filename = sprintf(
+            'medical-image-%d.%s',
+            (int)$image->id,
+            $file['extension']
+        );
+
+        $this->response = $this->response
+            ->withType($file['mime_type'])
+            ->withHeader('Content-Length', (string)$file['size_bytes'])
+            ->withHeader('Content-Disposition', 'inline; filename="' . $filename . '"')
+            ->withHeader('X-Content-Type-Options', 'nosniff')
+            ->withHeader('Cache-Control', 'private, no-store')
+            ->withStringBody($file['contents']);
+
+        return $this->response;
+    }
+
     private function canAccessImage($image): bool
     {
         $role = $this->currentUserRole();

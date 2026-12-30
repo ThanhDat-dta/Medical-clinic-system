@@ -56,6 +56,8 @@ services:
       REDIS_HOST: redis
       APP_ENV: ${APP_ENV:-development}
       APP_DEBUG: ${APP_DEBUG:-true}
+      STORAGE_PROVIDER: local
+      STORAGE_LOCAL_ROOT: /var/www/private-files
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,6 +69,8 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    volumes:
+      - private_files:/var/www/private-files
     networks:
       - edge
       - backend
@@ -162,3 +166,4 @@ volumes:
   pgdata:
   redisdata:
   ollama_data:
+  private_files:

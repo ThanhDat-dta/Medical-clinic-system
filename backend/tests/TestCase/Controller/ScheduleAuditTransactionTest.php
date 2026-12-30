@@ -23,9 +23,45 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
+use Cake\Http\Exception\ForbiddenException;
 
 final class ScheduleAuditTransactionTest extends TestCase
 {
+    public static function receptionistMutationActions(): array
+    {
+        return [['add'], ['edit'], ['delete']];
+    }
+
+    #[DataProvider('receptionistMutationActions')]
+    public function testReceptionistCannotMutateRecurringSchedules(string $action): void
+    {
+        $request = new ServerRequest([
+            'url' => '/',
+            'method' => 'POST',
+            'post' => [],
+        ]);
+
+        $controller = new SchedulesController($request);
+        $locator = $this->createMock(LocatorInterface::class);
+        $locator->expects(self::never())->method('get');
+        $controller->setTableLocator($locator);
+
+        (new ReflectionProperty(AppController::class, 'currentUser'))->setValue(
+            $controller,
+            ['sub' => 12, 'role' => 'receptionist']
+        );
+
+        try {
+            match ($action) {
+                'add' => $controller->add(),
+                'edit' => $controller->edit(101),
+                'delete' => $controller->delete(101),
+            };
+            self::fail("Receptionist must not execute schedules.$action.");
+        } catch (ForbiddenException $exception) {
+            self::assertNotSame('', $exception->getMessage());
+        }
+    }
     public static function flows(): array
     {
         return [

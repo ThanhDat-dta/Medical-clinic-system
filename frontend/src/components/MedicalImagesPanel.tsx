@@ -4,6 +4,7 @@ import { ExternalLink, FileText, Loader2, Upload } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { api } from "../services/api";
 import { getApiErrorMessage } from "../utils/apiError";
+import { usePrivateFilePreview } from "../hooks/usePrivateFilePreview";
 
 interface MedicalImage {
   id: number;
@@ -36,6 +37,7 @@ export default function MedicalImagesPanel({
   const fileRef = useRef<HTMLInputElement>(null);
   const [imageType, setImageType] = useState<MedicalImage["image_type"]>("other");
   const [error, setError] = useState<string | null>(null);
+  const openPrivateFile = usePrivateFilePreview(setError);
 
   const { data: images, isLoading, isError } = useQuery({
     queryKey: ["medical-images", patientId],
@@ -65,21 +67,12 @@ export default function MedicalImagesPanel({
       setError(getApiErrorMessage(uploadError, "Không thể tải tệp y tế lên. Vui lòng thử lại.")),
   });
 
-  async function openImage(id: number) {
-    setError(null);
-    const preview = window.open("about:blank", "_blank");
-    if (!preview) {
-      setError("Trình duyệt đã chặn cửa sổ xem tài liệu. Hãy cho phép mở cửa sổ bật lên rồi thử lại.");
-      return;
-    }
-    preview.opener = null;
-    try {
-      const { data } = await api.get<{ url: string }>(`/medical-images/${id}/url`);
-      preview.location.href = data.url;
-    } catch (openError: unknown) {
-      preview.close();
-      setError(getApiErrorMessage(openError, "Không thể mở tệp y tế."));
-    }
+  function openImage(id: number) {
+    void openPrivateFile(
+      `/medical-images/${id}/content`,
+      ["image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"],
+      "Không thể mở tệp y tế.",
+    );
   }
 
   function selectFile(file?: File) {

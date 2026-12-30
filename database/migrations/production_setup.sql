@@ -31,3 +31,4 @@
 \ir schema_v26_doctor_row_lock_function.sql
 \ir schema_v27_late_arrival_defer_idempotency.sql
 \ir schema_v28_chat_ai_idempotency_reservations.sql
+\ir schema_v29_doctor_qualification_reviews.sql

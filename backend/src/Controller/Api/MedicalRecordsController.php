@@ -330,7 +330,7 @@ class MedicalRecordsController extends AppController
                     throw new RuntimeException('ENCOUNTER_NOT_ACTIVE');
                 }
                 $table->getConnection()->execute(
-                    "SELECT pg_advisory_xact_lock(4, CAST(:encounter_id AS INTEGER))",
+                    "SELECT pg_advisory_xact_lock(6, CAST(:encounter_id AS INTEGER))",
                     ["encounter_id" => $encounterId]
                 );
                 $hasExistingRecord = $table->exists(["encounter_id" => $encounterId]);
@@ -412,6 +412,474 @@ class MedicalRecordsController extends AppController
             "medical_record" => $record,
             "prescription_warnings" => array_values(array_unique($prescriptionWarnings)),
         ], 201);
+    }
+
+    /**
+     * Bác sĩ cập nhật hồ sơ bệnh án của encounter đang khám.
+     *
+     * Chỉ cho phép sửa hồ sơ draft, chưa publish và prescription chưa cấp phát.
+     * Không xóa hoặc tạo lại prescription parent.
+     */
+    public function edit($id)
+    {
+        $this->requireRole(['doctor']);
+
+        $recordId = filter_var($id, FILTER_VALIDATE_INT);
+        if (!$recordId || $recordId < 1) {
+            return $this->respondError('ID hồ sơ không hợp lệ.', 422);
+        }
+
+        $doctor = $this->fetchTable('Doctors')->find()
+            ->where([
+                'user_id' => $this->currentUserId(),
+                'employment_status' => 'active',
+            ])
+            ->first();
+
+        if (!$doctor) {
+            return $this->respondError('Bác sĩ không hoạt động hoặc không tồn tại.', 403);
+        }
+
+        $recordsTable = $this->fetchTable('MedicalRecords');
+        $connection = $recordsTable->getConnection();
+
+        // Chỉ lấy tham chiếu để xác định encounter cần khóa.
+        $reference = $recordsTable->find()
+            ->select(['id', 'encounter_id'])
+            ->where([
+                'id' => $recordId,
+                'doctor_id' => $doctor->id,
+            ])
+            ->first();
+
+        if (!$reference || $reference->encounter_id === null) {
+            return $this->respondError(
+                'Không tìm thấy hồ sơ thuộc lượt khám hợp lệ của bác sĩ.',
+                404
+            );
+        }
+
+        $encounterId = (int)$reference->encounter_id;
+        $data = $this->request->getData();
+
+        if (
+            !array_key_exists('diagnosis', $data)
+            || !is_string($data['diagnosis'])
+            || trim($data['diagnosis']) === ''
+        ) {
+            return $this->respondError('Chẩn đoán không hợp lệ.', 422);
+        }
+
+        if (mb_strlen($data['diagnosis'], 'UTF-8') > 1000) {
+            return $this->respondError('Chẩn đoán vượt quá giới hạn cho phép.', 422);
+        }
+
+        foreach (['clinical_notes', 'treatment_plan'] as $field) {
+            if (isset($data[$field]) && !is_string($data[$field])) {
+                return $this->respondError('Dữ liệu hồ sơ không hợp lệ.', 422);
+            }
+        }
+
+        if (
+            isset($data['clinical_notes'])
+            && mb_strlen($data['clinical_notes'], 'UTF-8') > 10000
+        ) {
+            return $this->respondError('Ghi chú lâm sàng quá dài.', 422);
+        }
+
+        if (
+            isset($data['treatment_plan'])
+            && mb_strlen($data['treatment_plan'], 'UTF-8') > 10000
+        ) {
+            return $this->respondError('Kế hoạch điều trị quá dài.', 422);
+        }
+
+        $hasPrescriptionItems = array_key_exists('prescription_items', $data);
+        $normalizedItems = [];
+
+        if ($hasPrescriptionItems) {
+            if (!is_array($data['prescription_items'])) {
+                return $this->respondError('Danh sách thuốc không hợp lệ.', 422);
+            }
+
+            $seenItemIds = [];
+
+            foreach ($data['prescription_items'] as $item) {
+                if (!is_array($item)) {
+                    return $this->respondError('Thông tin thuốc không hợp lệ.', 422);
+                }
+
+                $itemId = null;
+                if (array_key_exists('id', $item) && $item['id'] !== null && $item['id'] !== '') {
+                    $itemId = filter_var($item['id'], FILTER_VALIDATE_INT);
+
+                    if (!$itemId || $itemId < 1 || isset($seenItemIds[$itemId])) {
+                        return $this->respondError('ID thuốc không hợp lệ hoặc bị trùng.', 422);
+                    }
+
+                    $seenItemIds[$itemId] = true;
+                }
+
+                foreach (['frequency_per_day', 'duration_days'] as $field) {
+                    if (
+                        isset($item[$field])
+                        && (
+                            !filter_var($item[$field], FILTER_VALIDATE_INT)
+                            || (int)$item[$field] < 1
+                            || (int)$item[$field] > 32767
+                        )
+                    ) {
+                        return $this->respondError('Tần suất và thời gian sử dụng không hợp lệ.', 422);
+                    }
+                }
+
+                $quantityMode = (string)($item['quantity_mode'] ?? 'scheduled');
+
+                if (!in_array($quantityMode, ['scheduled', 'manual'], true)) {
+                    return $this->respondError('Cách tính số lượng thuốc không hợp lệ.', 422);
+                }
+
+                if ($quantityMode === 'scheduled') {
+                    if (
+                        empty($item['frequency_per_day'])
+                        || empty($item['duration_days'])
+                        || !is_numeric($item['units_per_dose'] ?? null)
+                        || (float)$item['units_per_dose'] <= 0
+                        || (float)$item['units_per_dose'] > 1000
+                    ) {
+                        return $this->respondError('Thông tin liều dùng không hợp lệ.', 422);
+                    }
+
+                    $totalQuantity = (float)$item['units_per_dose']
+                        * (int)$item['frequency_per_day']
+                        * (int)$item['duration_days'];
+                } else {
+                    if (
+                        !is_numeric($item['total_quantity'] ?? null)
+                        || (float)$item['total_quantity'] <= 0
+                        || (float)$item['total_quantity'] > 999999999.999
+                    ) {
+                        return $this->respondError('Số lượng thuốc không hợp lệ.', 422);
+                    }
+
+                    $totalQuantity = (float)$item['total_quantity'];
+                }
+
+                if ($totalQuantity <= 0 || $totalQuantity > 999999999.999) {
+                    return $this->respondError('Tổng số lượng thuốc không hợp lệ.', 422);
+                }
+
+                $medicationId = filter_var(
+                    $item['medication_id'] ?? null,
+                    FILTER_VALIDATE_INT
+                );
+
+                if (!$medicationId || $medicationId < 1) {
+                    return $this->respondError('Thuốc trong danh mục không hợp lệ.', 422);
+                }
+
+                $medication = $this->fetchTable('Medications')->find()
+                    ->where([
+                        'id' => $medicationId,
+                        'is_active' => true,
+                        'OR' => [
+                            ['expiry_date IS' => null],
+                            ['expiry_date >=' => FrozenDate::today()],
+                        ],
+                    ])
+                    ->first();
+
+                if (!$medication) {
+                    return $this->respondError(
+                        'Thuốc đã hết hạn hoặc không còn trong danh mục.',
+                        422
+                    );
+                }
+
+                if (
+                    isset($item['dosage'])
+                    && !is_string($item['dosage'])
+                ) {
+                    return $this->respondError('Liều dùng không hợp lệ.', 422);
+                }
+
+                if (
+                    isset($item['instructions'])
+                    && !is_string($item['instructions'])
+                ) {
+                    return $this->respondError('Hướng dẫn sử dụng không hợp lệ.', 422);
+                }
+
+                $dosage = $item['dosage'] ?? '';
+
+                if (mb_strlen($dosage, 'UTF-8') > 100) {
+                    return $this->respondError('Liều dùng không được vượt quá 100 ký tự.', 422);
+                }
+
+                $normalizedItems[] = [
+                    'id' => $itemId,
+                    'medication_id' => (int)$medication->id,
+                    'medication_name' => $medication->name,
+                    'dosage' => $dosage,
+                    'frequency_per_day' => $quantityMode === 'scheduled'
+                        ? (int)$item['frequency_per_day']
+                        : null,
+                    'duration_days' => $quantityMode === 'scheduled'
+                        ? (int)$item['duration_days']
+                        : null,
+                    'quantity_mode' => $quantityMode,
+                    'units_per_dose' => $quantityMode === 'scheduled'
+                        ? (float)$item['units_per_dose']
+                        : 1,
+                    'total_quantity' => $totalQuantity,
+                    'instructions' => $item['instructions'] ?? null,
+                ];
+            }
+        }
+
+        $prescriptionWarnings = [];
+
+        if ($hasPrescriptionItems) {
+            $plannedQuantityByMedication = [];
+
+            foreach ($normalizedItems as $item) {
+                $medicationId = $item['medication_id'];
+
+                $plannedQuantityByMedication[$medicationId] =
+                    ($plannedQuantityByMedication[$medicationId] ?? 0)
+                    + (float)$item['total_quantity'];
+            }
+
+            foreach ($plannedQuantityByMedication as $medicationId => $plannedQuantity) {
+                $medication = $this->fetchTable('Medications')->get($medicationId);
+
+                if ((float)$medication->stock_quantity < $plannedQuantity) {
+                    $prescriptionWarnings[] = sprintf(
+                        'Tồn kho %s không đủ cho đơn này: cần %s %s, hiện còn %s %s.',
+                        $medication->name,
+                        $this->formatMedicineQuantity($plannedQuantity),
+                        $medication->dispensing_unit,
+                        $this->formatMedicineQuantity((float)$medication->stock_quantity),
+                        $medication->dispensing_unit
+                    );
+                }
+            }
+        }
+
+        $prescriptionsTable = $this->fetchTable('Prescriptions');
+        $itemsTable = $this->fetchTable('PrescriptionItems');
+
+        if (
+            $prescriptionsTable->getConnection() !== $connection
+            || $itemsTable->getConnection() !== $connection
+        ) {
+            throw new RuntimeException('DOMAIN_CONNECTION_MISMATCH');
+        }
+
+        try {
+            $record = $connection->transactional(function () use (
+                $connection,
+                $recordsTable,
+                $prescriptionsTable,
+                $itemsTable,
+                $doctor,
+                $recordId,
+                $encounterId,
+                $data,
+                $hasPrescriptionItems,
+                $normalizedItems
+            ) {
+                // 1. Khóa encounter trước.
+                $lockedEncounter = $connection->execute(
+                    'SELECT id, doctor_id, patient_id, status
+                    FROM encounters
+                    WHERE id = :id
+                    FOR UPDATE',
+                    ['id' => $encounterId]
+                )->fetch('assoc');
+
+                if (
+                    !$lockedEncounter
+                    || (int)$lockedEncounter['doctor_id'] !== (int)$doctor->id
+                    || $lockedEncounter['status'] !== 'in_progress'
+                ) {
+                    throw new RuntimeException('ENCOUNTER_NOT_ACTIVE');
+                }
+
+                // Đồng bộ với luồng tạo hồ sơ.
+                $connection->execute(
+                    'SELECT pg_advisory_xact_lock(6, CAST(:encounter_id AS INTEGER))',
+                    ['encounter_id' => $encounterId]
+                );
+
+                // 2. Khóa prescription parent trước medical record.
+                $lockedPrescriptions = $connection->execute(
+                    'SELECT id, dispensing_status
+                    FROM prescriptions
+                    WHERE medical_record_id = :record_id
+                    ORDER BY id
+                    FOR UPDATE',
+                    ['record_id' => $recordId]
+                )->fetchAll('assoc');
+
+                if (count($lockedPrescriptions) > 1) {
+                    throw new RuntimeException('MULTIPLE_PRESCRIPTIONS');
+                }
+
+                $prescriptionId = null;
+
+                if ($lockedPrescriptions !== []) {
+                    $prescription = $lockedPrescriptions[0];
+
+                    if ($prescription['dispensing_status'] !== 'prescribed') {
+                        throw new RuntimeException('PRESCRIPTION_NOT_EDITABLE');
+                    }
+
+                    $prescriptionId = (int)$prescription['id'];
+                }
+
+                // 3. Khóa medical record sau prescription parent.
+                $lockedRecord = $connection->execute(
+                    'SELECT id, doctor_id, encounter_id, record_status, is_published
+                    FROM medical_records
+                    WHERE id = :id
+                    AND is_published = FALSE
+                    FOR UPDATE',
+                    ['id' => $recordId]
+                )->fetch('assoc');
+
+                if (
+                    !$lockedRecord
+                    || (int)$lockedRecord['doctor_id'] !== (int)$doctor->id
+                    || (int)$lockedRecord['encounter_id'] !== $encounterId
+                    || $lockedRecord['record_status'] !== 'draft'
+                ) {
+                    throw new RuntimeException('RECORD_NOT_EDITABLE');
+                }
+
+                // 4. Cập nhật medical record.
+                $entity = $recordsTable->get($recordId);
+                $entity->diagnosis = trim((string)$data['diagnosis']);
+                if (array_key_exists('clinical_notes', $data)) {
+                    $entity->clinical_notes = $data['clinical_notes'];
+                }
+
+                if (array_key_exists('treatment_plan', $data)) {
+                    $entity->treatment_plan = $data['treatment_plan'];
+                }
+
+                $recordsTable->saveOrFail($entity, ['atomic' => false]);
+
+                // Không gửi prescription_items nghĩa là không thay đổi thuốc.
+                if ($hasPrescriptionItems) {
+                    // Chỉ tạo parent khi chưa có và danh sách thuốc không rỗng.
+                    if ($prescriptionId === null && $normalizedItems !== []) {
+                        $prescription = $prescriptionsTable->newEntity([
+                            'medical_record_id' => $recordId,
+                            'is_official' => true,
+                        ]);
+
+                        $prescriptionsTable->saveOrFail(
+                            $prescription,
+                            ['atomic' => false]
+                        );
+
+                        $prescriptionId = (int)$prescription->id;
+                    }
+
+                    if ($prescriptionId !== null) {
+                        $existingItems = $itemsTable->find()
+                            ->where(['prescription_id' => $prescriptionId])
+                            ->all()
+                            ->toArray();
+
+                        $existingById = [];
+                        foreach ($existingItems as $existingItem) {
+                            $existingById[(int)$existingItem->id] = $existingItem;
+                        }
+
+                        $retainedIds = [];
+
+                        foreach ($normalizedItems as $itemData) {
+                            $itemId = $itemData['id'];
+                            unset($itemData['id']);
+
+                            if ($itemId !== null) {
+                                if (!isset($existingById[$itemId])) {
+                                    throw new RuntimeException('PRESCRIPTION_ITEM_NOT_OWNED');
+                                }
+
+                                $itemEntity = $existingById[$itemId];
+                                $itemsTable->patchEntity($itemEntity, $itemData);
+                            } else {
+                                $itemEntity = $itemsTable->newEntity([
+                                    'prescription_id' => $prescriptionId,
+                                    ...$itemData,
+                                ]);
+                            }
+
+                            $itemsTable->saveOrFail(
+                                $itemEntity,
+                                ['atomic' => false]
+                            );
+
+                            $retainedIds[(int)$itemEntity->id] = true;
+                        }
+
+                        // Xóa các item bị loại khỏi danh sách.
+                        foreach ($existingById as $existingId => $existingItem) {
+                            if (!isset($retainedIds[$existingId])) {
+                                $deleted = $itemsTable->delete(
+                                    $existingItem,
+                                    ['atomic' => false]
+                                );
+
+                                if (!$deleted) {
+                                    throw new RuntimeException('PRESCRIPTION_ITEM_DELETE_FAILED');
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Audit nằm trong cùng transaction.
+                $this->logSensitiveAccess(
+                    'update_medical_record',
+                    'MedicalRecord',
+                    $recordId,
+                    true,
+                    $connection
+                );
+
+                return $recordsTable->find()
+                    ->where(['MedicalRecords.id' => $recordId])
+                    ->contain(['Prescriptions.PrescriptionItems.Medications'])
+                    ->firstOrFail();
+            });
+        } catch (RuntimeException $exception) {
+            $status = match ($exception->getMessage()) {
+                'ENCOUNTER_NOT_ACTIVE' => 409,
+                'RECORD_NOT_EDITABLE' => 409,
+                'PRESCRIPTION_NOT_EDITABLE' => 409,
+                'MULTIPLE_PRESCRIPTIONS' => 409,
+                'PRESCRIPTION_ITEM_NOT_OWNED' => 422,
+                default => null,
+            };
+
+            if ($status === null) {
+                throw $exception;
+            }
+
+            return $this->respondError(
+                'Hồ sơ hoặc đơn thuốc không còn ở trạng thái cho phép chỉnh sửa.',
+                $status
+            );
+        }
+
+        return $this->respond([
+            'medical_record' => $record,
+            'prescription_warnings' => $prescriptionWarnings,
+        ]);
     }
 
     /** Bác sĩ công bố kết quả cho bệnh nhân xem */

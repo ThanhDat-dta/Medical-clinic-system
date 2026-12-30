@@ -213,14 +213,24 @@ describe("Doctor schedule operations", () => {
     expect(api.get).toHaveBeenCalledWith("/doctors");
   });
 
-  it("shows a clear authorization error when the existing schedule API returns 403", async () => {
-    vi.mocked(api.post).mockRejectedValueOnce(new Error("403 Forbidden"));
+  it("does not expose recurring schedule mutations to receptionists", async () => {
     renderSchedules("receptionist");
-    fireEvent.click(await screen.findByRole("button", { name: "Thêm khung giờ" }));
-    fireEvent.change(screen.getByLabelText("Bác sĩ của lịch"), { target: { value: "401" } });
-    fireEvent.click(screen.getByRole("button", { name: "T2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Lưu lịch làm việc" }));
 
-    expect(await screen.findByText("403 Forbidden")).toBeInTheDocument();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/admin/schedules"));
+    expect(api.get).toHaveBeenCalledWith("/doctors");
+
+    const managementButtons = screen.getAllByRole("button").filter((button) => {
+      const label = button.textContent ?? "";
+      return (
+        label.includes("S\u1eeda") ||
+        label.includes("X\u00f3a") ||
+        label.includes("Th\u00eam khung gi\u1edd")
+      );
+    });
+
+    expect(managementButtons).toHaveLength(0);
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(api.delete).not.toHaveBeenCalled();
   });
 });
